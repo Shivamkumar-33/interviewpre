@@ -1,3 +1,4 @@
+import Link from "next/link";
 import Brand from "./_components/brand";
 import ThemeToggle from "./_components/theme-toggle";
 import Workflow from "./_components/workflow";
@@ -19,9 +20,9 @@ export default function Home() {
           <div className="flex items-center gap-gutter-sm">
             <ThemeToggle />
 
-            <a href="#showcase" className="inline-flex items-center justify-center px-gutter-md py-gutter-sm bg-primary hover:bg-primary-hover text-on-primary rounded font-sans text-label-lg transition-colors duration-150">
-              <span>View demo</span>
-            </a>
+            <Link href="/login" className="inline-flex items-center justify-center px-gutter-md py-gutter-sm bg-primary hover:bg-primary-hover text-on-primary rounded font-sans text-label-lg transition-colors duration-150">
+              <span>Sign in</span>
+            </Link>
           </div>
         </div>
       </header>

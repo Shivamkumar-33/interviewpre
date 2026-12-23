@@ -1,6 +1,6 @@
 # Kinetix Prep
 
-Run `npm run dev` after development setup, then open http://localhost:3000. The landing page includes a four-step interview demonstration and a persistent Carbon/Chalk theme. Preview answers and scores are examples. Account access and live interview sessions are pending.
+Run `npm run dev` after development setup, then open http://localhost:3000. The landing page includes a four-step interview demonstration and a persistent Carbon/Chalk theme. Preview answers and scores are examples. Use Sign in to access the private account dashboard. Live interview sessions are pending.
 
 ## Database foundation
 
@@ -51,8 +51,7 @@ removes its dependent questions, answers, evaluations and bookmarks.
    Data API if this project uses only Prisma. The migration enables RLS and
    admits the restricted server role. Future authenticated server operations
    must scope queries to the authenticated user's ID; the shared role does not
-   represent individual users. Treat passwords as secrets and hash them with
-   bcrypt or Argon2id before insertion.
+   represent individual users. Clerk manages application passwords and sessions.
 
 Prisma Client is generated into `src/generated/prisma` before development and
 production builds. `src/lib/db.ts` uses the pooled runtime connection exclusively.
@@ -64,3 +63,15 @@ The npm overrides pin patched `effect` and `mysql2` transitive dependencies
 while retaining Prisma 7. Recheck the overrides when updating Prisma.
 
 Run `npm run db:test` from the project root to exercise disposable runtime fixtures and inspect permissions with the migration owner. Both transactions roll back. The migration ledger is in `public`. Use the verified TLS parameters in `.env.example` with the bundled public Supabase CA.
+
+## Clerk account setup
+
+1. Create a Clerk development instance. Enable email and password, require verification of the primary email, enable password recovery and the Google connection. Configure the session lifetime, profile editing and self-service deletion for this instance.
+2. Set the Clerk keys and routes listed in .env.example. Set APP_ORIGIN to the exact application origin, including the development port. Keep the signing secret and server secret in the server environment. Configure the publishable key before building the client. Use separate production credentials, Google OAuth credentials and authorized origins.
+3. In Clerk, subscribe an HTTPS endpoint at /api/webhooks/clerk to user.created, user.updated and user.deleted. Set that endpoint's signing secret. For local delivery use a development HTTPS endpoint forwarding to the local app. Apply a deployment-level rate limit to the webhook with enough burst capacity for provider retries; monitor rejected deliveries and retryable 503 responses.
+4. Review the Clerk identity migration and verify a recovery point before applying it to the intended database. It locks the users table and aborts when legacy users exist. For a populated target, first introduce nullable Clerk linkage, verify control of both identities, and backfill by internal UUID before retiring legacy credentials. Email alone cannot establish ownership.
+5. Use /register and /login for account access and /dashboard for the profile menu and sign-out. Account routes require Clerk configuration. The public landing page remains available independently.
+
+Server reads resolve the Clerk session to the internal user UUID. Scope every future resource query by that UUID. Profile reconciliation requests the current verified primary email from Clerk, so provider outages can temporarily prevent access. Signed deletion clears the local name, email and image while retaining the Clerk ID, UUID and linked interview data. The terminal row blocks later deliveries from restoring that identity. Review separate data-erasure requests against this retention policy. Account recovery, delivery and OAuth acceptance checks require a development Clerk instance and disposable accounts.
+
+After building, run `node --test prisma/tests/clerk.mjs` with TEST_DATABASE_URL set to a migrated disposable loopback database. This test exercises signed HTTP deliveries using a local simulated Clerk API and temporary identities. It does not contact a live Clerk instance.

@@ -42,7 +42,7 @@ async function main() {
         has_schema_privilege('interview_runtime','app_private','CREATE') AS ddl,
         (SELECT bool_or(has_schema_privilege(role,'app_private','USAGE'))
          FROM unnest(ARRAY['anon','authenticated','service_role']) role) AS api_access,
-        EXISTS(SELECT FROM public._prisma_migrations WHERE migration_name='20261224000100_init'
+        (SELECT count(DISTINCT migration_name) = 2 FROM public._prisma_migrations WHERE migration_name IN ('20261224000100_init', '20261224000200_clerk_identity')
           AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS applied`);
     assert.deepEqual(result.rows[0], {ledger:false, ddl:false, api_access:false, applied:true});
   });

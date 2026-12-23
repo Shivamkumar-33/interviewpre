@@ -11,16 +11,15 @@ DECLARE
     evaluation_id uuid;
     bookmark_id uuid;
     score_column text;
-    fixture_hash text := '$2b$12$' || repeat('a', 53);
 BEGIN
-    INSERT INTO app_private.users (name, email, password_hash, updated_at)
-        VALUES ('Owner', owner_email, fixture_hash, now()) RETURNING id INTO owner_id;
-    INSERT INTO app_private.users (name, email, password_hash, updated_at)
-        VALUES ('Other', gen_random_uuid()::text || '@example.test', fixture_hash, now()) RETURNING id INTO other_id;
+    INSERT INTO app_private.users (name, email, clerk_id, profile_version, updated_at)
+        VALUES ('Owner', owner_email, gen_random_uuid()::text, 1, now()) RETURNING id INTO owner_id;
+    INSERT INTO app_private.users (name, email, clerk_id, profile_version, updated_at)
+        VALUES ('Other', gen_random_uuid()::text || '@example.test', gen_random_uuid()::text, 1, now()) RETURNING id INTO other_id;
 
     BEGIN
-        INSERT INTO app_private.users (name, email, password_hash, updated_at)
-            VALUES ('Duplicate', owner_email, fixture_hash, now());
+        INSERT INTO app_private.users (name, email, clerk_id, profile_version, updated_at)
+            VALUES ('Duplicate', owner_email, gen_random_uuid()::text, 1, now());
         RAISE EXCEPTION 'Duplicate email accepted';
     EXCEPTION WHEN unique_violation THEN NULL;
     END;
@@ -30,8 +29,8 @@ BEGIN
     EXCEPTION WHEN check_violation THEN NULL;
     END;
     BEGIN
-        UPDATE app_private.users SET password_hash = 'plaintext' WHERE id = owner_id;
-        RAISE EXCEPTION 'Plaintext password accepted';
+        UPDATE app_private.users SET email = NULL WHERE id = owner_id;
+        RAISE EXCEPTION 'Active user without email accepted';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
 
