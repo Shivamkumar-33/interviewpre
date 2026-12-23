@@ -47,3 +47,6 @@ next-env.d.ts
 
 # local agent instructions
 /AGENTS.md
+
+# generated Prisma client
+/src/generated/prisma/

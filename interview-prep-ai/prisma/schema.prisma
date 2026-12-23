@@ -1,0 +1,182 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["app_private"]
+}
+
+enum ExperienceLevel {
+  FRESHER
+  JUNIOR
+  MID_LEVEL
+  SENIOR
+
+  @@map("experience_level")
+  @@schema("app_private")
+}
+
+enum InterviewType {
+  TECHNICAL
+  BEHAVIORAL
+  MIXED
+
+  @@map("interview_type")
+  @@schema("app_private")
+}
+
+enum Difficulty {
+  EASY
+  MEDIUM
+  HARD
+
+  @@map("difficulty")
+  @@schema("app_private")
+}
+
+enum InterviewStatus {
+  PENDING
+  IN_PROGRESS
+  PAUSED
+  COMPLETED
+
+  @@map("interview_status")
+  @@schema("app_private")
+}
+
+enum QuestionType {
+  PRIMARY
+  FOLLOW_UP
+
+  @@map("question_type")
+  @@schema("app_private")
+}
+
+enum AnswerStatus {
+  DRAFT
+  SUBMITTED
+  SKIPPED
+
+  @@map("answer_status")
+  @@schema("app_private")
+}
+
+model User {
+  id           String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name         String
+  email        String      @unique
+  passwordHash String      @map("password_hash")
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  interviews   Interview[]
+  bookmarks    Bookmark[]
+
+  @@map("users")
+  @@schema("app_private")
+}
+
+model Interview {
+  id              String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId          String          @map("user_id") @db.Uuid
+  jobRole         String          @map("job_role")
+  technicalSkills String[]        @map("technical_skills")
+  experienceLevel ExperienceLevel @map("experience_level")
+  interviewType   InterviewType   @map("interview_type")
+  difficulty      Difficulty
+  questionCount   Int             @map("question_count")
+  status          InterviewStatus @default(PENDING)
+  finalScore      Int?            @map("final_score")
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+  completedAt     DateTime?       @map("completed_at") @db.Timestamptz(3)
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  questions       Question[]
+  bookmarks       Bookmark[]
+
+  @@unique([id, userId])
+  @@index([userId, createdAt])
+  @@index([userId, status])
+  @@map("interviews")
+  @@schema("app_private")
+}
+
+model Question {
+  id               String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  interviewId      String       @map("interview_id") @db.Uuid
+  parentQuestionId String?      @map("parent_question_id") @db.Uuid
+  parentPosition   Int?         @map("parent_position")
+  content          String
+  topic            String
+  difficulty       Difficulty
+  type             QuestionType @default(PRIMARY)
+  position         Int
+  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  interview        Interview    @relation(fields: [interviewId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  parentQuestion   Question?    @relation("FollowUps", fields: [parentQuestionId, interviewId, parentPosition], references: [id, interviewId, position], onDelete: Cascade, onUpdate: Restrict)
+  followUps        Question[]   @relation("FollowUps")
+  answer           Answer?
+  bookmarks        Bookmark[]
+
+  @@unique([interviewId, position])
+  @@unique([id, interviewId])
+  @@unique([id, interviewId, position])
+  @@index([parentQuestionId, interviewId, parentPosition])
+  @@map("questions")
+  @@schema("app_private")
+}
+
+model Answer {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  questionId  String       @unique @map("question_id") @db.Uuid
+  content     String       @default("")
+  status      AnswerStatus @default(DRAFT)
+  submittedAt DateTime?    @map("submitted_at") @db.Timestamptz(3)
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+  question    Question     @relation(fields: [questionId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  evaluation  Evaluation?
+
+  @@map("answers")
+  @@schema("app_private")
+}
+
+model Evaluation {
+  id                     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  answerId               String   @unique @map("answer_id") @db.Uuid
+  accuracyScore          Int      @map("accuracy_score")
+  completenessScore      Int      @map("completeness_score")
+  clarityScore           Int      @map("clarity_score")
+  relevanceScore         Int      @map("relevance_score")
+  overallScore           Int      @map("overall_score")
+  strengths              String[]
+  improvementSuggestions String[] @map("improvement_suggestions")
+  missingConcepts        String[] @map("missing_concepts")
+  sampleAnswer           String   @map("sample_answer")
+  aiModel                String   @map("ai_model")
+  promptVersion          String   @map("prompt_version")
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  answer                 Answer   @relation(fields: [answerId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+
+  @@map("evaluations")
+  @@schema("app_private")
+}
+
+model Bookmark {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  questionId  String    @map("question_id") @db.Uuid
+  interviewId String    @map("interview_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  question    Question  @relation(fields: [questionId, interviewId], references: [id, interviewId], onDelete: Cascade, onUpdate: Restrict)
+  interview   Interview @relation(fields: [interviewId, userId], references: [id, userId], onDelete: Cascade, onUpdate: Restrict)
+
+  @@unique([userId, questionId])
+  @@index([userId, createdAt])
+  @@index([questionId, interviewId])
+  @@index([interviewId, userId])
+  @@map("bookmarks")
+  @@schema("app_private")
+}
