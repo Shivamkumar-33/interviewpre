@@ -1,10 +1,6 @@
--- Run only against an isolated development/test database as its migration owner.
-\set ON_ERROR_STOP on
-BEGIN;
-SET LOCAL ROLE interview_runtime;
-
 DO $$
 DECLARE
+    owner_email text := gen_random_uuid()::text || '@example.test';
     owner_id uuid;
     other_id uuid;
     interview_id uuid;
@@ -18,13 +14,13 @@ DECLARE
     fixture_hash text := '$2b$12$' || repeat('a', 53);
 BEGIN
     INSERT INTO app_private.users (name, email, password_hash, updated_at)
-        VALUES ('Owner', 'phase1-owner@example.test', fixture_hash, now()) RETURNING id INTO owner_id;
+        VALUES ('Owner', owner_email, fixture_hash, now()) RETURNING id INTO owner_id;
     INSERT INTO app_private.users (name, email, password_hash, updated_at)
-        VALUES ('Other', 'phase1-other@example.test', fixture_hash, now()) RETURNING id INTO other_id;
+        VALUES ('Other', gen_random_uuid()::text || '@example.test', fixture_hash, now()) RETURNING id INTO other_id;
 
     BEGIN
         INSERT INTO app_private.users (name, email, password_hash, updated_at)
-            VALUES ('Duplicate', 'phase1-owner@example.test', fixture_hash, now());
+            VALUES ('Duplicate', owner_email, fixture_hash, now());
         RAISE EXCEPTION 'Duplicate email accepted';
     EXCEPTION WHEN unique_violation THEN NULL;
     END;
@@ -144,31 +140,6 @@ BEGIN
         RAISE EXCEPTION 'Cascade failed or affected unrelated owner';
     END IF;
 
-    IF has_schema_privilege(current_user, 'app_private', 'CREATE')
-        OR has_table_privilege(current_user, 'app_private.users', 'TRUNCATE')
-        OR has_table_privilege(current_user, 'app_private._prisma_migrations', 'SELECT') THEN
-        RAISE EXCEPTION 'Runtime has excessive privileges';
-    END IF;
-    RAISE NOTICE 'All integrity, ownership, cascade and runtime DML checks passed';
+    UPDATE app_private.users SET name = 'Updated' WHERE id = other_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Runtime update failed'; END IF;
 END $$;
-
-RESET ROLE;
-DO $$
-DECLARE
-    api_role text;
-BEGIN
-    IF (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'app_private' AND c.relkind = 'r' AND c.relrowsecurity) <> 6 THEN
-        RAISE EXCEPTION 'RLS missing on application tables';
-    END IF;
-    FOREACH api_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
-        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = api_role) THEN
-            IF has_schema_privilege(api_role, 'app_private', 'USAGE')
-                OR has_table_privilege(api_role, 'app_private.users', 'SELECT') THEN
-                RAISE EXCEPTION 'Data API role % has access', api_role;
-            END IF;
-        END IF;
-    END LOOP;
-    RAISE NOTICE 'RLS and Data API privilege checks passed';
-END $$;
-ROLLBACK;

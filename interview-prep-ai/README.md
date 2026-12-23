@@ -61,10 +61,7 @@ verify changes. Production schema deployment is a separate migration step.
 The npm overrides pin patched `effect` and `mysql2` transitive dependencies
 while retaining Prisma 7. Recheck the overrides when updating Prisma.
 
-For database integration verification, connect `psql` to the isolated migrated
-test database as its migration owner and run `\i prisma/tests/constraints.sql`
-from the project root. The script checks constraints, runtime access, RLS and
-cascading deletes in a transaction that rolls back its fixtures.
+Run `npm run db:test` from the project root to exercise disposable runtime fixtures and inspect permissions with the migration owner. Both transactions roll back. The migration ledger is in `public`. Use the verified TLS parameters in `.env.example` with the bundled public Supabase CA.
 
 ## Getting Started
 
