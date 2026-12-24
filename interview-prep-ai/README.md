@@ -1,6 +1,8 @@
 # Kinetix Prep
 
-Run `npm run dev` after development setup, then open http://localhost:3000. The landing page includes a four-step interview demonstration and a persistent Carbon/Chalk theme. Preview answers and scores are examples. Use Sign in to access the private account dashboard. Live interview sessions are pending.
+Run `npm run dev` after development setup, then open http://localhost:3000. The landing page includes a four-step interview demonstration and a persistent Carbon/Chalk theme. Preview answers and scores are examples. Use Sign in to access the private dashboard with account settings, owner-scoped interview metrics, recent sessions and topic activity. Practice modules have protected informational pages until their respective features are implemented.
+
+The workspace uses the Carbon & Acid Lime design system, a collapsible desktop sidebar, mobile navigation, and shared Tailwind UI components. Use `npm run lint`, `npm run typecheck` and `npm run build` to check changes.
 
 ## Database foundation
 

@@ -53,9 +53,13 @@ test("Clerk delivery, reconciliation and retention", { timeout: 20000 }, async t
     if (await fetch(origin).then(r => r.ok, () => false)) break;
     await delay(200);
   }
-  const session = await fetch(origin + "/dashboard", { redirect: "manual" });
-  assert.ok([303, 307].includes(session.status));
-  assert.equal(new URL(session.headers.get("location"), origin).pathname, "/login");
+  for (const path of ["/dashboard", "/interviews/new", "/question-bank", "/debugging",
+    "/mock-interviews", "/resume-interview", "/history", "/analytics", "/bookmarks",
+    "/study-plan", "/settings"]) {
+    const session = await fetch(origin + path, { redirect: "manual" });
+    assert.ok([303, 307].includes(session.status), path);
+    assert.equal(new URL(session.headers.get("location"), origin).pathname, "/login", path);
+  }
   assert.equal((await fetch(origin + "/api/private-test")).status, 401);
   const signer = new Webhook(secret);
   async function deliver(type, id, valid = true) {

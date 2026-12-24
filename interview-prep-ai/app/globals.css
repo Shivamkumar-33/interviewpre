@@ -66,6 +66,10 @@
   --color-primary: #D9F957;
   --color-primary-hover: #C8E84A;
   --color-on-primary: #0A0A0A;
+  --color-success: #22C55E;
+  --color-warning: #F59E0B;
+  --color-error: #EF4444;
+  --ease-workspace: cubic-bezier(0.2, 0, 0, 1);
   --radius: 6px;
   --radius-md: 8px;
   --radius-sm: 4px;

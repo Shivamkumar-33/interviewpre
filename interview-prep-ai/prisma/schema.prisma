@@ -37,6 +37,9 @@ enum Difficulty {
 }
 
 enum InterviewStatus {
+  DRAFT
+  READY
+  ABANDONED
   PENDING
   IN_PROGRESS
   PAUSED
@@ -63,6 +66,42 @@ enum AnswerStatus {
   @@schema("app_private")
 }
 
+enum QuestionSource {
+  AI_GENERATED
+  CURATED
+  @@schema("app_private")
+}
+
+enum InterviewMode {
+  TECHNICAL
+  DEBUGGING
+  @@schema("app_private")
+}
+
+enum SessionMode {
+  PRACTICE
+  MOCK_INTERVIEW
+  @@schema("app_private")
+}
+
+enum QuestionFormat {
+  MCQ
+  DESCRIPTIVE
+  OUTPUT_PREDICTION
+  PSEUDOCODE_FIX
+  CODE_COMPLETION
+  CODE_DEBUGGING
+  @@schema("app_private")
+}
+
+enum AnswerMode {
+  OPTION
+  TEXT
+  VOICE
+  CODE
+  @@schema("app_private")
+}
+
 model User {
   id           String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   clerkId        String    @unique @map("clerk_id")
@@ -73,6 +112,7 @@ model User {
   deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(3)
   createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  bankItems QuestionBankItem[]
   interviews   Interview[]
   bookmarks    Bookmark[]
 
@@ -83,10 +123,23 @@ model User {
 model Interview {
   id              String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId          String          @map("user_id") @db.Uuid
-  jobRole         String          @map("job_role")
+  title String?
+  source QuestionSource?
+  mode InterviewMode?
+  sessionMode SessionMode?
+  topic String?
+  formats QuestionFormat[] @default([])
+  answerModes AnswerMode[] @default([])
+  duration Int?
+  startedAt DateTime? @db.Timestamptz(3)
+  deadline DateTime? @db.Timestamptz(3)
+  requestKey String? @db.Uuid
+  fingerprint String?
+  @@unique([userId, requestKey])
+  jobRole         String?          @map("job_role")
   technicalSkills String[]        @map("technical_skills")
-  experienceLevel ExperienceLevel @map("experience_level")
-  interviewType   InterviewType   @map("interview_type")
+  experienceLevel ExperienceLevel? @map("experience_level")
+  interviewType   InterviewType?   @map("interview_type")
   difficulty      Difficulty
   questionCount   Int             @map("question_count")
   status          InterviewStatus @default(PENDING)
@@ -113,13 +166,24 @@ model Question {
   content          String
   topic            String
   difficulty       Difficulty
-  type             QuestionType @default(PRIMARY)
+  kind QuestionType @default(PRIMARY) @map("type")
+  source QuestionSource?
+  format QuestionFormat?
+  bankId String? @db.Uuid
+  bankItem QuestionBankItem? @relation(fields:[bankId],references:[id],onDelete:SetNull)
+  code String?
+  language String?
+  options Json?
+  correctAnswer Json?
+  referenceAnswer String?
+  explanation String?
+  metadata Json?
   position         Int
   createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
   interview        Interview    @relation(fields: [interviewId], references: [id], onDelete: Cascade, onUpdate: Restrict)
   parentQuestion   Question?    @relation("FollowUps", fields: [parentQuestionId, interviewId, parentPosition], references: [id, interviewId, position], onDelete: Cascade, onUpdate: Restrict)
   followUps        Question[]   @relation("FollowUps")
-  answer           Answer?
+  answers          Answer[]
   bookmarks        Bookmark[]
 
   @@unique([interviewId, position])
@@ -132,7 +196,7 @@ model Question {
 
 model Answer {
   id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  questionId  String       @unique @map("question_id") @db.Uuid
+  questionId  String       @map("question_id") @db.Uuid
   content     String       @default("")
   status      AnswerStatus @default(DRAFT)
   submittedAt DateTime?    @map("submitted_at") @db.Timestamptz(3)
@@ -141,6 +205,10 @@ model Answer {
   question    Question     @relation(fields: [questionId], references: [id], onDelete: Cascade, onUpdate: Restrict)
   evaluation  Evaluation?
 
+  attempt Int @default(1)
+  mode AnswerMode?
+  optionId String?
+  @@unique([questionId,attempt])
   @@map("answers")
   @@schema("app_private")
 }
@@ -181,5 +249,28 @@ model Bookmark {
   @@index([questionId, interviewId])
   @@index([interviewId, userId])
   @@map("bookmarks")
+  @@schema("app_private")
+}
+model QuestionBankItem {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  format QuestionFormat
+  mode InterviewMode
+  topic String
+  difficulty Difficulty
+  content String
+  code String?
+  language String?
+  options Json?
+  correctAnswer Json?
+  referenceAnswer String?
+  explanation String?
+  published Boolean @default(false)
+  authorId String? @db.Uuid
+  author User? @relation(fields:[authorId],references:[id],onDelete:SetNull)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  questions Question[]
+  @@index([published,mode,topic,difficulty,format])
+  @@map("question_bank_items")
   @@schema("app_private")
 }

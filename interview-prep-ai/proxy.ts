@@ -3,7 +3,7 @@ import { NextRequest, NextResponse, type NextFetchEvent } from "next/server";
 
 const authenticate = clerkMiddleware(async (session, request) => {
   const path = request.nextUrl.pathname;
-  if (path === "/dashboard" || path.startsWith("/api/")) {
+  if (!/^\/(login|register|__clerk)(\/|$)/.test(path)) {
     const { userId } = await session();
     if (!userId) {
       if (path.startsWith("/api/")) return new Response(null, { status: 401 });
@@ -22,5 +22,5 @@ export default function proxy(request: NextRequest, event: NextFetchEvent) {
 }
 
 export const config = {
-  matcher: ["/login/:path*", "/register/:path*", "/dashboard/:path*", "/api/((?!webhooks/clerk$).*)", "/__clerk/:path*"],
+  matcher: ["/login/:path*", "/register/:path*", "/dashboard/:path*", "/interviews/:path*", "/question-bank/:path*", "/debugging/:path*", "/mock-interviews/:path*", "/resume-interview/:path*", "/history/:path*", "/analytics/:path*", "/bookmarks/:path*", "/study-plan/:path*", "/settings/:path*", "/api/((?!webhooks/clerk$).*)", "/__clerk/:path*"],
 };
