@@ -1,0 +1,68 @@
+import "server-only";
+import { z } from "zod";
+import { createHash } from "node:crypto";
+import { applicationUser } from "@/src/lib/auth";
+import { db } from "@/src/lib/db";
+import { Prisma } from "@/src/generated/prisma/client";
+import { choices, configuration, sessionFields } from "./config";
+
+const select = { id:true, title:true, source:true, mode:true, sessionMode:true, topic:true, difficulty:true,
+  formats:true, answerModes:true, questionCount:true, duration:true, status:true, startedAt:true, deadline:true, completedAt:true } as const;
+const error = (status:number, message:string) => Response.json({error:message},{status});
+export async function ownedDraft(id: string, userId: string) {
+  if (!z.uuid().safeParse(id).success) return null;
+  const draft = await db.interview.findFirst({where:{id,userId,status:"DRAFT"},select});
+  if (!draft?.mode) return null;
+  for (const format of choices[draft.mode]) {
+    const parsed = configuration.safeParse({
+      source: draft.source, mode: draft.mode, sessionMode: draft.sessionMode,
+      topic: draft.topic, format, difficulty: draft.difficulty,
+      questionCount: draft.questionCount, duration: draft.duration,
+    });
+    if (parsed.success) {
+      const fields = sessionFields(parsed.data);
+      if (JSON.stringify(fields.formats) === JSON.stringify(draft.formats) &&
+          JSON.stringify(fields.answerModes) === JSON.stringify(draft.answerModes)) return parsed.data;
+    }
+  }
+  return null;
+}
+export async function interviewRequest(req: Request, id?: string) {
+  try {
+    const account = await applicationUser();
+    if (account.status !== 200) return error(account.status,"Account access required.");
+    const userId = account.user.id;
+    if (id !== undefined && !z.uuid().safeParse(id).success) return error(400,"Invalid session ID.");
+    const where = {id,userId};
+    const missing = () => error(404,"Session unavailable.");
+    if (req.method === "GET") {
+      const session = await db.interview.findFirst({where,select});
+      return session ? Response.json(session) : missing();
+    }
+    if (!process.env.APP_ORIGIN || req.headers.get("origin") !== new URL(process.env.APP_ORIGIN).origin) return error(403,"Invalid request origin.");
+    let body: unknown;
+    try { body = await req.json(); } catch { return error(400,"Expected a JSON configuration."); }
+    const parsed = configuration.safeParse(body);
+    if (!parsed.success) return error(422,parsed.error.issues.map(issue => issue.path.join(".") + ": " + issue.message).join(" "));
+    const data = sessionFields(parsed.data);
+    if (req.method === "PATCH") {
+      const rows = await db.interview.updateManyAndReturn({where:{...where,status:"DRAFT"},data,select});
+      if (rows.length) return Response.json(rows[0]);
+      return await db.interview.findFirst({where,select:{id:true}}) ? error(409,"Only drafts can be edited.") : missing();
+    }
+    const requestKey = req.headers.get("Idempotency-Key");
+    if (!requestKey || !z.uuid().safeParse(requestKey).success) return error(400,"A UUID Idempotency-Key is required.");
+    const fingerprint = createHash("sha256").update(JSON.stringify(data)).digest("hex");
+    try {
+      const session = await db.interview.create({data:{...data,userId,requestKey,fingerprint,status:"DRAFT",technicalSkills:[]},select});
+      return Response.json(session,{status:201});
+    } catch (cause) {
+      if (!(cause instanceof Prisma.PrismaClientKnownRequestError && cause.code === "P2002")) throw cause;
+      const existing = await db.interview.findUnique({where:{userId_requestKey:{userId,requestKey}},select:{...select,fingerprint:true}});
+      if (!existing || existing.fingerprint !== fingerprint) return error(409,"This submission key was used with another configuration.");
+      const {fingerprint: stored, ...session} = existing;
+      void stored;
+      return Response.json(session);
+    }
+  } catch { return error(503,"Interview configuration is temporarily unavailable. Retry your request."); }
+}

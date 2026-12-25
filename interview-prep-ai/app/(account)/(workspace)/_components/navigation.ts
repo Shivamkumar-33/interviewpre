@@ -3,7 +3,7 @@ import { LayoutDashboard, Bot, BookOpen, Bug, Timer, FileText, History, ChartNoA
 export const navigation = [
   { label: "Workspace", items: [
     { title: "Dashboard", href: "/dashboard", icon: LayoutDashboard, available: true, description: "Your preparation overview." },
-    { title: "AI Interview", href: "/interviews/new", icon: Bot, available: false, description: "Personalized AI-generated questions for your target role." },
+    { title: "Configure interview", href: "/interviews/new", icon: Bot, available: true, description: "Save a draft for AI-generated or curated practice." },
     { title: "Question Bank", href: "/question-bank", icon: BookOpen, available: false, description: "Explore curated technical interview questions." },
     { title: "Debugging Arena", href: "/debugging", icon: Bug, available: false, description: "Practice logical thinking and code correction." },
     { title: "Mock Interviews", href: "/mock-interviews", icon: Timer, available: false, description: "Prepare with realistic, timed interviews." },

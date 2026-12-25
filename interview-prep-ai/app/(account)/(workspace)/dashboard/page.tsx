@@ -21,7 +21,7 @@ export default async function Dashboard() {
     <div className="space-y-8">
       <section className="flex flex-wrap items-end justify-between gap-4">
         <PageHeader title={`Welcome back, ${firstName}`} description="Prepare for your next interview, build technical skills, and track your progress." />
-        <Link href="#practice" className={buttonVariants()}>Explore practice <ArrowRight size={16} aria-hidden="true" /></Link>
+        <Link href="/interviews/new" className={buttonVariants()}>Configure interview <ArrowRight size={16} aria-hidden="true" /></Link>
       </section>
       <section aria-labelledby="overview-title">
         <h2 id="overview-title" className="mb-4 text-headline-md">Performance overview</h2>
@@ -34,7 +34,7 @@ export default async function Dashboard() {
       </section>
       <section id="practice" aria-labelledby="practice-title">
         <h2 id="practice-title" className="mb-1 text-headline-md">Explore your workspace</h2>
-        <p className="mb-4 text-body-md text-on-surface-secondary">Practice modules are coming in future releases.</p>
+        <p className="mb-4 text-body-md text-on-surface-secondary">Save a configuration now. Interview assessments are coming in future releases.</p>
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {practiceFeatures.map(feature => <FeatureCard key={feature.href} {...feature} />)}
         </div>
@@ -42,10 +42,13 @@ export default async function Dashboard() {
       <div className="grid gap-4 xl:grid-cols-2">
         <Card className="min-w-0 p-5">
           <h2 className="mb-4 text-title-md">Recent interview sessions</h2>
-          {overview.recent.length === 0 ? <EmptyState title="No interview sessions yet" description="Your sessions will appear here when interview practice becomes available." /> : (
+          {overview.recent.length === 0 ? <EmptyState title="No interview sessions yet" description="Save an interview draft to see it here." /> : (
             <ul className="divide-y divide-border">
               {overview.recent.map(session => <li key={session.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                <div className="min-w-0"><p className="break-words text-label-lg">{session.jobRole}</p><p className="text-xs text-on-surface-secondary">{dateFormat.format(session.createdAt)}</p></div>
+                <div className="min-w-0"><p className="break-words text-label-lg">{session.title ?? session.jobRole}</p><p className="text-xs text-on-surface-secondary">{dateFormat.format(session.createdAt)}</p>
+                  {["IN_PROGRESS","COMPLETED"].includes(session.status) && <Link className="underline" href={"/interviews/"+session.id}>Open interview</Link>}
+                  {session.status === "DRAFT" && <Link className="mt-1 inline-block text-sm underline" href={`/interviews/new?draft=${session.id}`}>Edit draft</Link>}
+                </div>
                 <div className="text-right text-body-md"><p className="capitalize">{session.status.toLowerCase().replaceAll("_", " ")}</p><p className="font-mono text-xs text-on-surface-secondary">{session.finalScore === null ? "—" : `${session.finalScore}%`}</p></div>
               </li>)}
             </ul>

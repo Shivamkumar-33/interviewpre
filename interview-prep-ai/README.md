@@ -77,3 +77,37 @@ Run `npm run db:test` from the project root to exercise disposable runtime fixtu
 Server reads resolve the Clerk session to the internal user UUID. Scope every future resource query by that UUID. Profile reconciliation requests the current verified primary email from Clerk, so provider outages can temporarily prevent access. Signed deletion clears the local name, email and image while retaining the Clerk ID, UUID and linked interview data. The terminal row blocks later deliveries from restoring that identity. Review separate data-erasure requests against this retention policy. Account recovery, delivery and OAuth acceptance checks require a development Clerk instance and disposable accounts.
 
 After building, run `node --test prisma/tests/clerk.mjs` with TEST_DATABASE_URL set to a migrated disposable loopback database. This test exercises signed HTTP deliveries using a local simulated Clerk API and temporary identities. It does not contact a live Clerk instance.
+
+## Interview draft configuration
+
+Open `/interviews/new` to configure an AI-generated or curated technical or debugging session. Save and update the draft on the same page, or reopen a recent draft from the dashboard. Preparation, assessment and timers are reserved for later phases.
+
+The authenticated API accepts JSON at `POST /api/interviews` and `PATCH /api/interviews/:id`. Both require the application Origin header. Creation also requires a UUID Idempotency-Key. Send source, mode, sessionMode, topic, format, difficulty, questionCount and optional mock duration in minutes. The shared configuration module defines the accepted values. GET returns the owned configuration. Replays return 200, new drafts return 201, unavailable sessions return 404, invalid configurations return 422 and conflicting writes return 409.
+
+The two forward migrations extend the existing private schema. Rehearse on a disposable database and approve the hosted migration separately before deploying this version. Run `node --test prisma/tests/interviews.mjs` with TEST_DATABASE_URL pointing to a migrated disposable loopback database.
+
+## Interview execution
+
+Save a draft, open the saved interview and start it. The owner-only run endpoint
+accepts start, submit, follow, retry and summary actions. Submit an array of
+{id, content} answers. The summary action finishes a fully evaluated session.
+Curated sessions require enough compatible published bank items. MCQ options
+are four distinct strings and the correct answer is the exact option text.
+
+Apply the additive AI migration after reviewing it. Configure the four secrets
+and model settings in .env.example. Set the budgets to account-specific values.
+The sample values are application defaults. Request and token windows roll over
+60 seconds and 24 hours. Interview starts use UTC calendar days. Schedule GET
+/api/ai/worker with Authorization: Bearer <CRON_SECRET> to process one pending
+batch per invocation. A failed job can be retried from the interview screen.
+Keep the scheduler interval within your desired evaluation latency.
+
+The public question cache expires after 24 hours. Increment the provider version
+when changing prompts or validation. Private answers and evaluations stay in
+their existing tables. Provider usage is reserved with a PostgreSQL transaction
+lock and reconciled when token counts are available. The input estimate uses
+UTF-8 bytes and overhead. It is an estimate, not a model tokenizer.
+
+Run node --test prisma/tests/provider.mjs prisma/tests/interviews.mjs with
+TEST_DATABASE_URL pointing at a disposable migrated loopback database.
+Never place database files under .next, which the build clears.

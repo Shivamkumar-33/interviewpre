@@ -37,6 +37,11 @@ enum Difficulty {
 }
 
 enum InterviewStatus {
+  CREATED
+  SUBMITTED
+  EVALUATING
+  FAILED
+
   DRAFT
   READY
   ABANDONED
@@ -69,18 +74,21 @@ enum AnswerStatus {
 enum QuestionSource {
   AI_GENERATED
   CURATED
+
   @@schema("app_private")
 }
 
 enum InterviewMode {
   TECHNICAL
   DEBUGGING
+
   @@schema("app_private")
 }
 
 enum SessionMode {
   PRACTICE
   MOCK_INTERVIEW
+
   @@schema("app_private")
 }
 
@@ -91,6 +99,7 @@ enum QuestionFormat {
   PSEUDOCODE_FIX
   CODE_COMPLETION
   CODE_DEBUGGING
+
   @@schema("app_private")
 }
 
@@ -99,58 +108,60 @@ enum AnswerMode {
   TEXT
   VOICE
   CODE
+
   @@schema("app_private")
 }
 
 model User {
-  id           String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  clerkId        String    @unique @map("clerk_id")
+  id             String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clerkId        String             @unique @map("clerk_id")
   name           String?
-  email          String?   @unique
-  imageUrl       String?   @map("image_url")
-  profileVersion BigInt?   @map("profile_version")
-  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(3)
-  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
-  bankItems QuestionBankItem[]
-  interviews   Interview[]
-  bookmarks    Bookmark[]
+  email          String?            @unique
+  imageUrl       String?            @map("image_url")
+  profileVersion BigInt?            @map("profile_version")
+  deletedAt      DateTime?          @map("deleted_at") @db.Timestamptz(3)
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+  bankItems      QuestionBankItem[]
+  interviews     Interview[]
+  bookmarks      Bookmark[]
 
   @@map("users")
   @@schema("app_private")
 }
 
 model Interview {
-  id              String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  userId          String          @map("user_id") @db.Uuid
-  title String?
-  source QuestionSource?
-  mode InterviewMode?
-  sessionMode SessionMode?
-  topic String?
-  formats QuestionFormat[] @default([])
-  answerModes AnswerMode[] @default([])
-  duration Int?
-  startedAt DateTime? @db.Timestamptz(3)
-  deadline DateTime? @db.Timestamptz(3)
-  requestKey String? @db.Uuid
-  fingerprint String?
-  @@unique([userId, requestKey])
+  id              String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId          String           @map("user_id") @db.Uuid
+  title           String?
+  source          QuestionSource?
+  mode            InterviewMode?
+  sessionMode     SessionMode?
+  topic           String?
+  formats         QuestionFormat[] @default([])
+  answerModes     AnswerMode[]     @default([])
+  duration        Int?
+  startedAt       DateTime?        @db.Timestamptz(3)
+  deadline        DateTime?        @db.Timestamptz(3)
+  requestKey      String?          @db.Uuid
+  fingerprint     String?
   jobRole         String?          @map("job_role")
-  technicalSkills String[]        @map("technical_skills")
+  technicalSkills String[]         @map("technical_skills")
   experienceLevel ExperienceLevel? @map("experience_level")
   interviewType   InterviewType?   @map("interview_type")
   difficulty      Difficulty
-  questionCount   Int             @map("question_count")
-  status          InterviewStatus @default(PENDING)
-  finalScore      Int?            @map("final_score")
-  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
-  completedAt     DateTime?       @map("completed_at") @db.Timestamptz(3)
-  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  questionCount   Int              @map("question_count")
+  status          InterviewStatus  @default(PENDING)
+  finalScore      Int?             @map("final_score")
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+  completedAt     DateTime?        @map("completed_at") @db.Timestamptz(3)
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  operations AiOperation[]
   questions       Question[]
   bookmarks       Bookmark[]
 
+  @@unique([userId, requestKey])
   @@unique([id, userId])
   @@index([userId, createdAt])
   @@index([userId, status])
@@ -159,30 +170,30 @@ model Interview {
 }
 
 model Question {
-  id               String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  interviewId      String       @map("interview_id") @db.Uuid
-  parentQuestionId String?      @map("parent_question_id") @db.Uuid
-  parentPosition   Int?         @map("parent_position")
+  id               String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  interviewId      String            @map("interview_id") @db.Uuid
+  parentQuestionId String?           @map("parent_question_id") @db.Uuid
+  parentPosition   Int?              @map("parent_position")
   content          String
   topic            String
   difficulty       Difficulty
-  kind QuestionType @default(PRIMARY) @map("type")
-  source QuestionSource?
-  format QuestionFormat?
-  bankId String? @db.Uuid
-  bankItem QuestionBankItem? @relation(fields:[bankId],references:[id],onDelete:SetNull)
-  code String?
-  language String?
-  options Json?
-  correctAnswer Json?
-  referenceAnswer String?
-  explanation String?
-  metadata Json?
+  kind             QuestionType      @default(PRIMARY) @map("type")
+  source           QuestionSource?
+  format           QuestionFormat?
+  bankId           String?           @db.Uuid
+  bankItem         QuestionBankItem? @relation(fields: [bankId], references: [id], onDelete: SetNull)
+  code             String?
+  language         String?
+  options          Json?
+  correctAnswer    Json?
+  referenceAnswer  String?
+  explanation      String?
+  metadata         Json?
   position         Int
-  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
-  interview        Interview    @relation(fields: [interviewId], references: [id], onDelete: Cascade, onUpdate: Restrict)
-  parentQuestion   Question?    @relation("FollowUps", fields: [parentQuestionId, interviewId, parentPosition], references: [id, interviewId, position], onDelete: Cascade, onUpdate: Restrict)
-  followUps        Question[]   @relation("FollowUps")
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  interview        Interview         @relation(fields: [interviewId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  parentQuestion   Question?         @relation("FollowUps", fields: [parentQuestionId, interviewId, parentPosition], references: [id, interviewId, position], onDelete: Cascade, onUpdate: Restrict)
+  followUps        Question[]        @relation("FollowUps")
   answers          Answer[]
   bookmarks        Bookmark[]
 
@@ -205,10 +216,12 @@ model Answer {
   question    Question     @relation(fields: [questionId], references: [id], onDelete: Cascade, onUpdate: Restrict)
   evaluation  Evaluation?
 
-  attempt Int @default(1)
-  mode AnswerMode?
+  revision Int @default(0)
+  attempt  Int         @default(1)
+  mode     AnswerMode?
   optionId String?
-  @@unique([questionId,attempt])
+
+  @@unique([questionId, attempt])
   @@map("answers")
   @@schema("app_private")
 }
@@ -251,26 +264,68 @@ model Bookmark {
   @@map("bookmarks")
   @@schema("app_private")
 }
+
 model QuestionBankItem {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  format QuestionFormat
-  mode InterviewMode
-  topic String
-  difficulty Difficulty
-  content String
-  code String?
-  language String?
-  options Json?
-  correctAnswer Json?
+  id              String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  format          QuestionFormat
+  mode            InterviewMode
+  topic           String
+  difficulty      Difficulty
+  content         String
+  code            String?
+  language        String?
+  options         Json?
+  correctAnswer   Json?
   referenceAnswer String?
-  explanation String?
-  published Boolean @default(false)
-  authorId String? @db.Uuid
-  author User? @relation(fields:[authorId],references:[id],onDelete:SetNull)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt DateTime @updatedAt @db.Timestamptz(3)
-  questions Question[]
-  @@index([published,mode,topic,difficulty,format])
+  explanation     String?
+  published       Boolean        @default(false)
+  authorId        String?        @db.Uuid
+  author          User?          @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  createdAt       DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime       @updatedAt @db.Timestamptz(3)
+  questions       Question[]
+
+  @@index([published, mode, topic, difficulty, format])
   @@map("question_bank_items")
+  @@schema("app_private")
+}
+
+model AiOperation {
+  key String @id
+  interviewId String @db.Uuid
+  interview Interview @relation(fields:[interviewId], references:[id], onDelete:Cascade)
+  task String
+  state String
+  lease DateTime @db.Timestamptz(3)
+  attempt Int @default(0)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  @@index([state,lease])
+  @@index([interviewId])
+  @@map("ai_operations")
+  @@schema("app_private")
+}
+
+model AiCache {
+  key String @id
+  items Json
+  expires DateTime @db.Timestamptz(3)
+  @@index([expires])
+  @@map("ai_cache")
+  @@schema("app_private")
+}
+
+model AiUsage {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId String @db.Uuid
+  task String
+  model String
+  status String
+  reserved Int
+  input Int?
+  output Int?
+  latency Int?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  @@index([createdAt])
+  @@map("ai_usage")
   @@schema("app_private")
 }

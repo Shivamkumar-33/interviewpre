@@ -5,7 +5,7 @@ export async function dashboardOverview(userId: string) {
   const owner = { userId };
   const topicQuery = db.question.groupBy({
     by: ["topic"],
-    where: { interview: owner, answer: { status: "SUBMITTED" } },
+    where: { interview: owner, answers: { some: { status: "SUBMITTED" } } },
     _count: { _all: true },
     orderBy: { _count: { topic: "desc" } },
     take: 6,
@@ -17,12 +17,12 @@ export async function dashboardOverview(userId: string) {
       _count: { _all: true },
       _avg: { finalScore: true },
     }),
-    db.answer.count({ where: { status: "SUBMITTED", question: { interview: owner } } }),
+    db.question.count({ where: { interview: owner, answers: { some: { status: "SUBMITTED" } } } }),
     db.interview.findMany({
       where: owner,
       orderBy: { createdAt: "desc" },
       take: 5,
-      select: { id: true, jobRole: true, status: true, createdAt: true, finalScore: true },
+      select: { id: true, title: true, jobRole: true, status: true, createdAt: true, finalScore: true },
     }),
     topicQuery,
   ]);

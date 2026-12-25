@@ -41,7 +41,7 @@ export async function reconcileUser(clerkId: string) {
         where: { clerkId, deletedAt: null },
         select: { id: true, name: true },
       });
-    });
+    }, { maxWait: 12_000, timeout: 10_000 });
   } catch (error) {
     // The email belongs to a different internal UUID. Never merge identities.
     if (error instanceof Prisma.PrismaClientKnownRequestError &&

@@ -61,6 +61,10 @@ test("Clerk delivery, reconciliation and retention", { timeout: 20000 }, async t
     assert.equal(new URL(session.headers.get("location"), origin).pathname, "/login", path);
   }
   assert.equal((await fetch(origin + "/api/private-test")).status, 401);
+  assert.equal((await fetch(origin + "/api/interviews", { method: "POST" })).status, 401);
+  for (const method of ["GET", "PATCH"]) {
+    assert.equal((await fetch(origin + "/api/interviews/" + randomUUID(), { method })).status, 401);
+  }
   const signer = new Webhook(secret);
   async function deliver(type, id, valid = true) {
     const body = JSON.stringify({ type, data: { id } });

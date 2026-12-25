@@ -29,20 +29,24 @@ async function main() {
     const { rows } = await client.query(`
       SELECT c.relname, c.relrowsecurity AND EXISTS (
         SELECT FROM pg_policies p WHERE p.schemaname='app_private' AND p.tablename=c.relname
-          AND p.roles=ARRAY['interview_runtime']::name[] AND p.cmd='ALL'
+          AND p.roles=ARRAY['interview_runtime']::name[] AND p.cmd=CASE WHEN c.relname='question_bank_items' THEN 'SELECT' ELSE 'ALL' END
       ) AS secured,
       pg_has_role('interview_runtime', c.relowner, 'MEMBER') AS runtime_owner
       FROM pg_class c WHERE c.relnamespace='app_private'::regnamespace AND c.relkind='r'
       ORDER BY c.relname`);
-    assert.deepEqual(rows.map(r => r.relname), ["answers","bookmarks","evaluations","interviews","questions","users"]);
+    assert.deepEqual(rows.map(r => r.relname), ["ai_cache","ai_operations","ai_usage","answers","bookmarks","evaluations","interviews","question_bank_items","questions","users"]);
     assert.ok(rows.every(r => r.secured && !r.runtime_owner), "RLS or table ownership");
+    const bank = await client.query(`SELECT
+      has_table_privilege('interview_runtime','app_private.question_bank_items','SELECT') AS readable,
+      has_table_privilege('interview_runtime','app_private.question_bank_items','INSERT,UPDATE,DELETE,TRUNCATE') AS writable`);
+    assert.deepEqual(bank.rows[0], {readable:true, writable:false});
     const result = await client.query(`
       SELECT has_table_privilege('interview_runtime','public._prisma_migrations',
         'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS ledger,
         has_schema_privilege('interview_runtime','app_private','CREATE') AS ddl,
         (SELECT bool_or(has_schema_privilege(role,'app_private','USAGE'))
          FROM unnest(ARRAY['anon','authenticated','service_role']) role) AS api_access,
-        (SELECT count(DISTINCT migration_name) = 2 FROM public._prisma_migrations WHERE migration_name IN ('20261224000100_init', '20261224000200_clerk_identity')
+        (SELECT count(DISTINCT migration_name) = 5 FROM public._prisma_migrations WHERE migration_name IN ('20261224000100_init', '20261224000200_clerk_identity','20261224000300_session_status','20261224000400_interview_configuration','20261225000500_ai')
           AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS applied`);
     assert.deepEqual(result.rows[0], {ledger:false, ddl:false, api_access:false, applied:true});
   });

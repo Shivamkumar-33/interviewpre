@@ -16,12 +16,12 @@ export function StatCard({ title, value, icon: Icon }: { title: string; value: s
   );
 }
 
-export function FeatureCard({ title, description, href, icon: Icon }: { title: string; description: string; href: string; icon: LucideIcon }) {
+export function FeatureCard({ available, title, description, href, icon: Icon }: { available: boolean; title: string; description: string; href: string; icon: LucideIcon }) {
   return (
     <Link href={href} prefetch={false} className="group flex min-w-0 flex-col rounded-md border border-border bg-surface p-5 transition-colors duration-150 hover:bg-surface-hover">
       <div className="flex items-center justify-between gap-2">
         <span className="grid size-10 place-items-center rounded border border-border bg-surface-elevated text-accent-ink"><Icon size={20} aria-hidden="true" /></span>
-        <span className="rounded-sm border border-border px-2 py-1 text-xs text-on-surface-secondary">Coming soon</span>
+        <span className="rounded-sm border border-border px-2 py-1 text-xs text-on-surface-secondary">{available ? "Draft setup" : "Coming soon"}</span>
       </div>
       <h3 className="mt-4 text-title-md">{title}</h3>
       <p className="mt-1 flex-1 text-body-md text-on-surface-secondary">{description}</p>
