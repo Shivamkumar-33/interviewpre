@@ -1,11 +1,10 @@
 import "server-only";
 import { readBody, RequestBodyError } from "@/src/lib/request-body";
-import { prepare, view } from "./ai";
+import { BudgetLimit, prepare, view } from "./ai";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { applicationUser } from "@/src/lib/auth";
 import { db } from "@/src/lib/db";
-import { Prisma } from "@/src/generated/prisma/client";
 import { choices, configuration, sessionFields } from "./config";
 
 const select = { id:true, title:true, source:true, mode:true, sessionMode:true, topic:true, difficulty:true,
@@ -62,19 +61,23 @@ export async function interviewRequest(req: Request, id?: string) {
     const requestKey = req.headers.get("Idempotency-Key");
     if (!requestKey || !z.uuid().safeParse(requestKey).success) return error(400,"A UUID Idempotency-Key is required.");
     const fingerprint = createHash("sha256").update(JSON.stringify(data)).digest("hex");
-    let created=true;
-    let session;
-    try {
-      session = await db.interview.create({data:{...data,userId,requestKey,fingerprint,status:"DRAFT",technicalSkills:[]}});
-    } catch (cause) {
-      if (!(cause instanceof Prisma.PrismaClientKnownRequestError && cause.code === "P2002")) throw cause;
-      created=false;
-      session=await db.interview.findUniqueOrThrow({where:{userId_requestKey:{userId,requestKey}}});
-      if (session.fingerprint !== fingerprint) return error(409,"This submission key was used with another configuration.");
-    }
+    const result = await db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"create:" + userId},0))`;
+      const existing = await tx.interview.findUnique({where:{userId_requestKey:{userId,requestKey}}});
+      if (existing) return {session:existing, created:false};
+      const since = new Date(Date.now() - 3600000);
+      if (await tx.interview.count({where:{userId,createdAt:{gt:since}}}) >= 30) return null;
+      const session = await tx.interview.create({data:{...data,userId,requestKey,fingerprint,status:"DRAFT",technicalSkills:[]}});
+      return {session, created:true};
+    });
+    if (!result) return Response.json({error:"Hourly interview creation limit reached."},
+      {status:429,headers:{"Retry-After":"3600"}});
+    const {session, created} = result;
+    if (session.fingerprint !== fingerprint) return error(409,"This submission key was used with another configuration.");
     if (session.status==="DRAFT" && req.headers.get("X-Interview-Draft")!=="true") {
       try { await prepare(session); }
       catch (cause) {
+        if (cause instanceof BudgetLimit) return cause.response();
         if (cause instanceof Error && cause.message==="Insufficient curated questions.") return error(422,cause.message);
         const current=await db.interview.findFirstOrThrow({where:{id:session.id,userId}});
         if (current.status==="DRAFT") return error(503,"Question generation unavailable. Retry with the same key.");

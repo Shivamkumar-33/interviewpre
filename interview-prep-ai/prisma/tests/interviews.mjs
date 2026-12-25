@@ -134,7 +134,10 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     assert.equal((await db.interview.findUnique({where:{id}})).finalScore,null);
     await db.aiOperation.updateMany({where:{interviewId:id,task:"evaluate"},data:{lease:new Date(0)}});
     process.env.AI_RPD="1";
-    assert.equal((await (await run(id,"evaluate")).json()).status,"FAILED");
+    const quota = await run(id,"evaluate");
+    assert.equal(quota.status,429);
+    assert.ok(Number(quota.headers.get("Retry-After")) > 0);
+    assert.equal((await db.interview.findUniqueOrThrow({where:{id}})).status,"FAILED");
     process.env.AI_RPD="100";
     partial=false;
     assert.equal((await (await run(id,"retry")).json()).score,80);
@@ -230,5 +233,12 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     await bankRequest({task:"unpublish",id:item.id});
     assert.equal((await db.questionBankItem.findUniqueOrThrow({where:{id:item.id}})).published,false);
     await db.questionBankItem.deleteMany({where:{authorId:ids[0]}});
+    const used = await db.interview.count({where:{userId:ids[0]}});
+    for (let i = used; i < 30; i++)
+      assert.equal((await call("POST",base,undefined,randomUUID())).status,201);
+    const blocked = await call("POST",base,undefined,randomUUID());
+    assert.equal(blocked.status,429);
+    assert.equal(blocked.headers.get("Retry-After"),"3600");
+    assert.equal((await call("POST",base)).status,200);
   } finally { await db.user.deleteMany({where:{id:{in:ids}}}); await db.$disconnect(); }
 });

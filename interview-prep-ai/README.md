@@ -180,6 +180,8 @@ psql as the migration owner after migrations. Its stable IDs allow safe replay.
 It provides five questions for a JavaScript, Easy, MCQ interview. Publish
 additional inventory for other configurations.
 
+Interview creation allows 30 new sessions per account per rolling hour, including drafts. PostgreSQL serializes competing creates for each account. Replaying an existing submission key consumes no extra slot. The limit bounds draft storage while allowing repeated practice. AI concurrency, request and token budgets are shared across instances through PostgreSQL. Synchronous quota refusals return HTTP 429 with Retry-After.
+
 ## Tests and limitations
 
 Run `npm run lint`, `npm run typecheck`, and `npm run build`. Run unit tests

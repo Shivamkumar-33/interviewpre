@@ -13,6 +13,19 @@ const later = (ms:number) => new Date(Date.now()+ms);
 const unavailable = "AI unavailable. Retry later or choose a curated interview.";
 class Unavailable extends Error {}
 class StopRetry extends Unavailable {}
+export class BudgetLimit extends StopRetry {
+  readonly retryAfter: number;
+  constructor(retryAfter: number) { super(); this.retryAfter = retryAfter; }
+  response() {
+    return Response.json({error:"AI usage limit reached. Retry later."}, {
+      status:429, headers:{"Retry-After":String(this.retryAfter)},
+    });
+  }
+}
+function dailyInterviewLimit() {
+  const now = Date.now();
+  return new BudgetLimit(Math.ceil((86400000 - now % 86400000) / 1000));
+}
 const lock = (tx:Prisma.TransactionClient, key:string) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key},0))`;
 
@@ -32,7 +45,7 @@ async function reserve(userId:string, task:string, model:string, reserved:number
     if (r.personal>=limit("USER_CONCURRENCY",1) || r.active>=limit("GLOBAL_CONCURRENCY",4) ||
       r.requests+1>limit("RPD",100)*share || r.rpm+1>limit("RPM",10)*share ||
       r.tokens+reserved>limit("TPD",300000)*share || r.tpm+reserved>limit("TPM",30000)*share)
-      throw new StopRetry();
+      throw new BudgetLimit(60);
     return tx.aiUsage.create({data:{userId,task,model,reserved,status:"reserved"}});
   });
 }
@@ -115,7 +128,7 @@ async function generate(session:Interview, format:QuestionFormat, count:number, 
 export async function prepare(session:Interview) {
   const {id,userId,source,topic,mode,difficulty,formats,questionCount}=session;
   if (!topic || !mode || !source || !formats.length || questionCount>limit("QUESTIONS",20)) throw new Unavailable();
-  if (source==="AI_GENERATED" && await db.interview.count({where:{userId,source,startedAt:{gte:new Date(new Date().toISOString().slice(0,10))}}})>=limit("INTERVIEWS",5)) throw new Unavailable();
+  if (source==="AI_GENERATED" && await db.interview.count({where:{userId,source,startedAt:{gte:new Date(new Date().toISOString().slice(0,10))}}})>=limit("INTERVIEWS",5)) throw dailyInterviewLimit();
   const previous=await db.question.findMany({where:{interview:{userId}},orderBy:{createdAt:"desc"},take:100,select:{content:true}});
   const seen=new Set(previous.map(q=>normalized(q.content)));
   const questions:Prisma.QuestionCreateManyInput[]=[];
@@ -135,7 +148,7 @@ export async function prepare(session:Interview) {
   await db.$transaction(async tx=>{
     await lock(tx,userId);
     const now=new Date();
-    if (source==="AI_GENERATED" && await tx.interview.count({where:{userId,source,startedAt:{gte:new Date(now.toISOString().slice(0,10))}}})>=limit("INTERVIEWS",5)) throw new Unavailable();
+    if (source==="AI_GENERATED" && await tx.interview.count({where:{userId,source,startedAt:{gte:new Date(now.toISOString().slice(0,10))}}})>=limit("INTERVIEWS",5)) throw dailyInterviewLimit();
     const updated=await tx.interview.updateMany({where:{id,userId,status:"DRAFT",updatedAt:session.updatedAt,formats:{equals:formats},source,topic,mode,difficulty,questionCount},
       data:{status:"CREATED"}});
     if (!updated.count) throw new Unavailable();
@@ -286,15 +299,20 @@ async function processEvaluation(session:Interview, retry=false) {
   if (!claim) return;
   let failed=false;
   let permanent=false;
+  let quota: BudgetLimit | undefined;
   try { await evaluate(session); }
-  catch(error) { failed=true; if (error instanceof StopRetry) permanent=true; }
+  catch(error) {
+    failed=true;
+    if (error instanceof StopRetry) permanent=true;
+    if (error instanceof BudgetLimit) quota=error;
+  }
   await db.$transaction(async tx=>{
     await lock(tx,session.id);
     const remaining=await tx.answer.count({where:{question:{interviewId:session.id},status:"SUBMITTED",evaluation:null}});
     const state=!remaining?"completed":failed && (permanent || claim.attempt>=3)?"failed":"pending";
     const updated=await tx.aiOperation.updateMany({where:{key,attempt:claim.attempt,lease:claim.lease,state:"processing"},data:{
       state,
-      lease:later(failed?1000*2**claim.attempt:0),attempt:failed?claim.attempt:0}});
+      lease:later(quota ? quota.retryAfter*1000 : failed?1000*2**claim.attempt:0),attempt:failed?claim.attempt:0}});
     if (!updated.count) return;
     if (state==="failed") await tx.interview.update({where:{id:session.id},data:{status:"FAILED"}});
     if (state==="completed") {
@@ -303,6 +321,7 @@ async function processEvaluation(session:Interview, retry=false) {
       await tx.interview.update({where:{id:session.id},data:{status:"COMPLETED",completedAt:new Date(),finalScore:average===null?null:Math.round(average)}});
     }
   });
+  if (quota) throw quota;
 }
 
 async function nextQuestion(session:Interview, followId?:string) {
@@ -414,6 +433,7 @@ export async function runInterview(req:Request,id:string) {
     }
     return await view(await db.interview.findFirstOrThrow({where}));
   } catch(error) {
+    if (error instanceof BudgetLimit) return error.response();
     if (error instanceof Conflict) return Response.json({error:"Session changed. Reload to continue."},{status:409});
     if (error instanceof Error && error.message==="Insufficient curated questions.") return Response.json({error:error.message},{status:422});
     console.error("Interview operation failed", { operation: req.method, category: error instanceof Unavailable ? "unavailable" : "unexpected" });
@@ -426,6 +446,12 @@ export async function worker(req:Request) {
   if (!secret || req.headers.get("authorization")!=="Bearer "+secret) return new Response(null,{status:401});
   const job=await db.aiOperation.findFirst({where:{task:"evaluate",state:{in:["pending","processing"]},lease:{lte:new Date()},
     interview:{status:{in:["SUBMITTED","EVALUATING"]},user:{deletedAt:null}}},include:{interview:true},orderBy:{lease:"asc"}});
-  if (job) await processEvaluation(job.interview);
+  if (job) {
+    try { await processEvaluation(job.interview); }
+    catch (error) {
+      if (error instanceof BudgetLimit) return error.response();
+      throw error;
+    }
+  }
   return Response.json({processed:!!job});
 }
