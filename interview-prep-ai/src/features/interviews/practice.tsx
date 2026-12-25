@@ -28,8 +28,8 @@ function VoiceInput({append,onActive}:{append:(text:string)=>void;onActive:(acti
 type Result={
   mode:string;status:string;questionCount:number;progress:number;
   questions:{id:string;position:number;format:string;language:string|null;expectedBehavior?:string;explanation?:string;referenceAnswer?:string;correctAnswer?:string;content:string;code:string|null;options:string[]|null;kind:string;
-    answers:{revision:number;status:string;content:string;evaluation:{overallScore:number;strengths:string[];improvementSuggestions:string[];missingConcepts:string[]}|null}[]}[];
-  score:number|null;completed:boolean;deadline:string|null;
+    answers:{revision:number;status:string;content:string;evaluation:{aiModel:string;sampleAnswer:string;weaknesses:string[];practiceTopics:string[];overallScore:number;strengths:string[];improvementSuggestions:string[];missingConcepts:string[]}|null}[]}[];
+  score:number|null;elapsedSeconds:number|null;completed:boolean;deadline:string|null;
 };
 export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
   const [result,setResult]=useState<Result>();
@@ -82,6 +82,9 @@ export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
     const timer=setTimeout(()=>void send("draft",{id:questionId,revision,content:value}),750);
     return ()=>clearTimeout(timer);
   },[active,expired,busy,error,questionId,current?.format,value,saved,revision,send]);
+  const attempted=result?.questions.flatMap(q=>q.answers.filter(a=>a.status==="SUBMITTED"))??[];
+  const exact=attempted.filter(a=>a.evaluation?.aiModel==="local");
+  const correct=exact.filter(a=>a.evaluation?.overallScore===100).length;
   return <section className="space-y-5">
     <p role="status">{busy?"Working?":error || (active && current?.answers[0]?.status==="DRAFT" && value===saved?"Draft saved":"")}</p>
     {error && <Button onClick={()=>location.reload()}>Reload saved session</Button>}
@@ -128,15 +131,20 @@ export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
     </fieldset>}
     {result?.completed && <>
       <h2>Results {result.score!==null && <span>{result.score}%</span>}</h2>
+      <p>{attempted.length} attempted ? {result.questionCount-attempted.length} skipped ? {correct} correct ? {exact.length-correct} incorrect (deterministic questions)</p>
+      <p>Duration {result.elapsedSeconds === null ? "unavailable" : Math.floor(result.elapsedSeconds/60)+"m "+result.elapsedSeconds%60+"s"}</p>
       {result.questions.map(q=><article key={q.id} className="space-y-2 rounded border border-border p-4">
         <h3>{q.position}. {q.content}</h3>
         {q.code && <pre className="overflow-auto">{q.code}</pre>}
-        <p className="whitespace-pre-wrap">{q.answers[0]?.content || "Skipped"}</p>
+        <p className="whitespace-pre-wrap">{q.answers[0]?.status==="SUBMITTED" ? q.answers[0].content : "Skipped"}</p>
         {q.answers[0]?.evaluation && <div>
-          <p>{result.mode==="DEBUGGING" && (q.format==="OUTPUT_PREDICTION"?"Output comparison ? ":"AI assessment by inspection ? ")}Score: {q.answers[0].evaluation.overallScore}%</p>
+          <p>{q.answers[0].evaluation.aiModel==="local"?"Deterministic":"AI-assessed"} ? {q.answers[0].evaluation.overallScore}%</p>
           {!!q.answers[0].evaluation.strengths.length && <p>Demonstrated understanding: {q.answers[0].evaluation.strengths.join(", ")}</p>}
           {!!q.answers[0].evaluation.missingConcepts.length && <p>Missing concepts: {q.answers[0].evaluation.missingConcepts.join(", ")}</p>}
           <p>{q.answers[0].evaluation.improvementSuggestions.join(" ")}</p>
+          {!!q.answers[0].evaluation.weaknesses.length && <p>Weaknesses ? {q.answers[0].evaluation.weaknesses.join(", ")}</p>}
+          {!!q.answers[0].evaluation.practiceTopics.length && <p>Practice topics ? {q.answers[0].evaluation.practiceTopics.join(", ")}</p>}
+          {q.answers[0].evaluation.aiModel!=="local" && q.answers[0].evaluation.sampleAnswer && <p className="whitespace-pre-wrap">Improved answer ? {q.answers[0].evaluation.sampleAnswer}</p>}
         </div>}
         {q.format==="MCQ" && <p>Correct option: {q.correctAnswer}</p>}
         {q.format==="OUTPUT_PREDICTION" && <pre className="overflow-auto">Expected output{String.fromCharCode(10)}{q.correctAnswer}</pre>}

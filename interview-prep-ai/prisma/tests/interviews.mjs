@@ -80,7 +80,7 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
       assert.equal(new URL(url).hostname,"api.groq.com");
       calls++;
       const data=JSON.parse(JSON.parse(options.body).messages.at(-1).content);
-      const items=data.batch ? data.batch.slice(0,partial?1:5).map(({id})=>({id,accuracy:80,clarity:80,completeness:80,relevance:80,strengths:["indexes"],feedback:"Good",missing:["selectivity"]})) :
+      const items=data.batch ? data.batch.slice(0,partial?1:5).map(({id,weights})=>({id,scores:Object.fromEntries(Object.keys(weights).map(k=>[k,80])),weaknesses:[],practiceTopics:["SQL indexes"],improvedAnswer:"Use a selective index.",strengths:["indexes"],feedback:"Good",missing:["selectivity"]})) :
         Array.from({length:data.count},(_,i)=>({content:(data.focus && !omitFocus?data.focus+" ":"")+"Question "+calls+"-"+i,referenceAnswer:"Answer"}));
       return Response.json({id:"test",model:"fixture",created:1,choices:[{index:0,message:{role:"assistant",content:JSON.stringify({items})},finish_reason:"stop"}],usage:{prompt_tokens:20,completion_tokens:30,total_tokens:50}});
     };
@@ -125,11 +125,33 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     assert.equal((await run(id,"next")).status,409);
     assert.equal((await run(id,"complete")).status,200);
     assert.equal((await run(id,"complete")).status,200);
+    const beforeEvaluation=calls;
+    await Promise.all([run(id,"evaluate"),run(id,"evaluate")]);
+    assert.equal(calls,beforeEvaluation+1);
+    const pending=await db.answer.count({where:{question:{interviewId:id},status:"SUBMITTED",evaluation:null}});
+    assert.equal(pending,2);
+    assert.equal((await db.interview.findUnique({where:{id}})).finalScore,null);
+    await db.aiOperation.updateMany({where:{interviewId:id,task:"evaluate"},data:{lease:new Date(0)}});
     process.env.AI_RPD="1";
     assert.equal((await (await run(id,"evaluate")).json()).status,"FAILED");
     process.env.AI_RPD="100";
     partial=false;
     assert.equal((await (await run(id,"retry")).json()).score,80);
+    const { analyticsFor, historyFor, topicLevel } = await import("../../src/features/interviews/insights.ts");
+    const partialAnalytics=await analyticsFor(ids[0]);
+    assert.equal(partialAnalytics.completed,1);
+    assert.equal(partialAnalytics.average,80);
+    assert.equal(partialAnalytics.attempted,5);
+    assert.equal(topicLevel(partialAnalytics.byTopic[0]),"Limited sample");
+    const empty=await analyticsFor(ids[1]);
+    assert.deepEqual(empty,{completed:0,average:null,attempted:0,byTopic:[],byFormat:[],trend:[],recommendations:[]});
+    await db.interview.createMany({data:Array.from({length:12},()=>({userId:ids[1],difficulty:"MEDIUM",technicalSkills:[],questionCount:5}))});
+    const first=await historyFor(ids[1],1);
+    const last=await historyFor(ids[1],2);
+    assert.equal(first.rows.length,10);
+    assert.equal(last.rows.length,2);
+    assert.equal(new Set([...first.rows,...last.rows].map(row=>row.id)).size,12);
+    assert.ok(![...first.rows,...last.rows].some(row=>row.id===id));
     const config={...base,source:"CURATED",mode:"DEBUGGING",format:"Code debugging"};
     const fresh=()=>interviewRequest(new Request(process.env.APP_ORIGIN,{method:"POST",headers:{origin:process.env.APP_ORIGIN,"Idempotency-Key":randomUUID()},body:JSON.stringify(config)}));
     assert.equal((await fresh()).status,422);

@@ -229,6 +229,10 @@ model Answer {
 model Evaluation {
   id                     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   answerId               String   @unique @map("answer_id") @db.Uuid
+  rubricVersion            String?  @map("rubric_version")
+  criteria                 Json?
+  weaknesses               String[] @default([])
+  practiceTopics           String[] @default([]) @map("practice_topics")
   accuracyScore          Int      @map("accuracy_score")
   completenessScore      Int      @map("completeness_score")
   clarityScore           Int      @map("clarity_score")

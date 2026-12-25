@@ -125,3 +125,24 @@ For editing questions, the configured reasoning model assesses the submitted
 text against the intended behavior, reference solution, and rubric. Equivalent
 solutions are allowed. These scores are model judgments. Submitted code is
 never executed. Reference solutions and explanations appear after completion.
+
+## Evaluation and analytics
+
+MCQs and keyed output predictions score 100 or 0. Output comparison preserves case
+and whitespace and normalizes CRLF to LF. Descriptive answers, including editable
+voice transcripts, use correctness (40%), understanding (25%), completeness (20%),
+clarity (10%) and examples (5%). Code and pseudocode use correctness (50%), edge
+cases (20%), completeness (20%) and clarity (10%). The server rounds the weighted
+average of validated 0-100 criterion scores. AI judgments may vary by model and
+prompt. Code assessment is by inspection, and voice assessment depends on the text
+submitted. Historical results retain their original scoring methodology.
+
+The interview score averages scored submissions equally. Analytics uses completed
+interviews only. Each scored interview contributes equally to the dashboard
+average. Topic and format averages weight each scored submission equally. Skipped
+and unevaluated answers contribute no score or denominator weight. All-skipped
+interviews count as completed and have no score. Failed evaluations keep the
+interview incomplete and can be retried. The worker reuses successfully saved
+evaluations. Topic labels require five scores across two interviews. Below 60% is
+weak and 80% or higher is strong. Smaller samples display their score and sample
+size. Recommendations use weak topics and recurring persisted practice topics.

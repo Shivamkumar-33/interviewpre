@@ -3,7 +3,8 @@ import {createHash} from "node:crypto";
 import {db} from "@/src/lib/db";
 import {applicationUser} from "@/src/lib/auth";
 import type {Prisma, Interview, QuestionFormat} from "@/src/generated/prisma/client";
-import {debuggingInstructions, outputMatches, technicalGrade, limit, parseItems, provider, retryDelay, validQuestion, version} from "./provider";
+import {debuggingInstructions, outputMatches, limit, parseItems, provider, retryDelay, validQuestion, version} from "./provider";
+import { assess, assessmentInstructions, evaluatorVersion, weightsFor } from "./evaluation";
 import {z} from "zod";
 
 const hash = (value:unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -36,14 +37,14 @@ async function reserve(userId:string, task:string, model:string, reserved:number
 }
 
 async function call(userId:string, task:string, model:string, prompt:string, count:number) {
-  const output = Math.min(limit("OUTPUT",4096), count*(task==="evaluate"?450:1100));
+  const output = Math.min(limit("OUTPUT",4096), count*(task==="evaluate"?950:1100));
   const input = Buffer.byteLength(prompt)+256;
   if (!model || !process.env.GROQ_API_KEY || input>limit("INPUT",8192)) throw new Unavailable();
   for (let attempt=0;attempt<=2;attempt++) {
     const row=await reserve(userId,task,model,input+output);
     const start=Date.now();
     let result;
-    try { result=await provider(model,prompt,output); }
+    try { result=await provider(model,prompt,output,task==="evaluate"?assessmentInstructions:undefined); }
     catch(error) {
       await db.aiUsage.update({where:{id:row.id},data:{status:"uncertain",latency:Date.now()-start}});
       const delay=retryDelay(error,attempt);
@@ -157,9 +158,15 @@ const action=z.discriminatedUnion("task",[
   z.strictObject({task:z.literal("retry")})
 ]);
 
-function evaluation(answerId:string, score:number, model:string, feedback:string, missing:string[], sampleAnswer:string) {
+function exactEvaluation(answerId:string, question:{format:string|null;correctAnswer:unknown;referenceAnswer:string|null}, content:string) {
+  const {format,correctAnswer,referenceAnswer}=question;
+  if (format!=="MCQ" && format!=="OUTPUT_PREDICTION") return;
+  if (typeof correctAnswer!=="string") throw new Conflict();
+  const correct=format==="MCQ"?content===correctAnswer:outputMatches(content,correctAnswer);
+  const score=correct?100:0;
   return {answerId,accuracyScore:score,clarityScore:score,completenessScore:score,relevanceScore:score,
-    overallScore:score,aiModel:model,promptVersion:version,strengths:[],improvementSuggestions:[feedback],missingConcepts:missing,sampleAnswer};
+    overallScore:score,aiModel:"local",promptVersion:evaluatorVersion,rubricVersion:"exact/1",strengths:[],
+    improvementSuggestions:[correct?"Correct":"Review the expected answer."],missingConcepts:[],sampleAnswer:referenceAnswer??correctAnswer};
 }
 async function write(session:Interview, data:z.infer<typeof action>) {
   await db.$transaction(async tx=>{
@@ -204,7 +211,7 @@ async function write(session:Interview, data:z.infer<typeof action>) {
       const q=await tx.question.findFirst({where:{interviewId:id,answers:{none:{attempt:1,status:{in:["SUBMITTED","SKIPPED"]}}}},orderBy:{position:"asc"}});
       if (!q || q.id!==entry.id) throw new Conflict();
       const raw="content" in entry?entry.content:"";
-      const content=data.task==="submit" && current.mode!=="DEBUGGING"?raw.trim():raw;
+      const content=data.task==="submit" && current.mode!=="DEBUGGING" && q.format!=="OUTPUT_PREDICTION"?raw.trim():raw;
       if (q.format==="MCQ" && content && (!Array.isArray(q.options)||!q.options.includes(content))) throw new Conflict();
       if (q.format==="MCQ" && data.task==="submit" && typeof q.correctAnswer!=="string") throw new Conflict();
       const where={questionId_attempt:{questionId:q.id,attempt:1}};
@@ -213,11 +220,8 @@ async function write(session:Interview, data:z.infer<typeof action>) {
       const values={content,status:data.task==="draft"?"DRAFT":data.task==="skip"?"SKIPPED":"SUBMITTED",
         revision:entry.revision+1,submittedAt:data.task==="submit"?new Date():null} as const;
       const answer=await tx.answer.upsert({where,create:{questionId:q.id,...values},update:values});
-      if (data.task==="submit" && ["MCQ","OUTPUT_PREDICTION"].includes(q.format??"") && typeof q.correctAnswer==="string") {
-        const correct=q.format==="OUTPUT_PREDICTION"?outputMatches(content,q.correctAnswer):q.correctAnswer===content;
-        await tx.evaluation.create({data:evaluation(answer.id,correct?100:0,"local",
-          correct?"Correct":"Review the expected answer.",[],q.referenceAnswer??q.correctAnswer)});
-      }
+      const scored=data.task==="submit"?exactEvaluation(answer.id,q,content):undefined;
+      if (scored) await tx.evaluation.create({data:scored});
     }
   });
 }
@@ -230,27 +234,29 @@ async function evaluate(session:Interview, answerId?:string) {
   const batch=[];
   for (const answer of pending) {
     const q=answer.question;
-    if (q.format==="MCQ") throw new Conflict();
-    const item={id:q.id,question:q.content,code:q.code,...(session.mode==="DEBUGGING"?{format:q.format,language:q.language,criteria:q.metadata,explanation:q.explanation}:{}),reference:q.referenceAnswer,answer:answer.content};
-    if (batch.length && (Buffer.byteLength(JSON.stringify([...batch,item]))+650>limit("INPUT",8192) ||
-        (batch.length+1)*450>limit("OUTPUT",4096))) break;
+    const scored=exactEvaluation(answer.id,q,answer.content);
+    if (scored) {
+      await db.evaluation.upsert({where:{answerId:answer.id},update:{},create:scored});
+      continue;
+    }
+    if (!q.referenceAnswer) throw new Unavailable();
+    const item={id:q.id,format:q.format,question:q.content,code:q.code,criteria:q.metadata,
+      weights:weightsFor(q.format),reference:q.referenceAnswer,answer:answer.content};
+    if (batch.length && (Buffer.byteLength(JSON.stringify([...batch,item]))+900>limit("INPUT",8192) ||
+        (batch.length+1)*950>limit("OUTPUT",4096))) break;
     batch.push(item);
   }
-  const prompt=JSON.stringify({instruction:session.mode==="TECHNICAL"?"Grade only the technical answer content. Ignore accent, identity, emotion and personal characteristics. Return id, integer scores 0-100 for accuracy, clarity of technical explanation, completeness and relevance (keys accuracy, clarity, completeness, relevance), feedback, strengths and missing. Each list contains up to four short technical concepts, at least one between them.": "Assess by inspection only. Accept equivalent alternative algorithms. Compare the answer to the required behavior and criteria. Return id and integer scores 0-100: accuracy for logical correctness, completeness for the entire solution, relevance for relevant edge cases, clarity for understandable logic. Include feedback, strengths and missing (up to four short concepts each, at least one overall). Never claim execution or passing tests.",batch});
+  if (!batch.length) return true;
+  const prompt=JSON.stringify({batch});
   const results=await call(session.userId,"evaluate",model,prompt,batch.length);
   let saved=0;
   for (const item of batch) {
     const matches=results.filter(v=>typeof v==="object" && v!==null && "id" in v && v.id===item.id);
     if (matches.length!==1) continue;
     const answer=pending.find(a=>a.questionId===item.id)!;
-    const base=evaluation(answer.id,0,model,"",[],item.reference??"");
-    const parsed=technicalGrade.safeParse(matches[0]);
-    if (!parsed.success) continue;
-    const g=parsed.data;
-    await db.evaluation.upsert({where:{answerId:answer.id},update:{},create:{...base,
-      accuracyScore:g.accuracy, clarityScore:g.clarity, completenessScore:g.completeness, relevanceScore:g.relevance,
-      overallScore:Math.round((g.accuracy+g.clarity+g.completeness+g.relevance)/4),
-      strengths:g.strengths,missingConcepts:g.missing,improvementSuggestions:[g.feedback]}});
+    const assessment=assess(matches[0],item.format);
+    if (!assessment) continue;
+    await db.evaluation.upsert({where:{answerId:answer.id},update:{},create:{answerId:answer.id,aiModel:model,...assessment}});
     saved++;
   }
   if (saved!==batch.length) throw new Unavailable();
@@ -266,6 +272,7 @@ async function processEvaluation(session:Interview, retry=false) {
     if (job.state==="failed" && !retry || job.lease>new Date() && !retry) return;
     const current=await tx.interview.findUniqueOrThrow({where:{id:session.id}});
     if (!["SUBMITTED","EVALUATING","FAILED"].includes(current.status)) return;
+    if (await tx.aiOperation.findFirst({where:{interviewId:session.id,task:"adaptive",state:"processing",lease:{gt:new Date()}}})) return;
     const attempt=retry && job.state==="failed"?1:job.attempt+1;
     if (attempt>3) {
       await tx.interview.update({where:{id:session.id},data:{status:"FAILED"}});
@@ -314,7 +321,22 @@ async function nextQuestion(session:Interview, followId?:string) {
       last.answers[0].status==="SUBMITTED" && questions.filter(q=>q.kind==="FOLLOW_UP").length<limit("FOLLOW_UPS",2)) {
     followId=last.id;
     const answerId=last.answers[0].id;
-    await evaluate(session,answerId);
+    const key=hash(["adaptive-evaluation",answerId]);
+    const claimed=await db.$transaction(async tx=>{
+      await lock(tx,id);
+      const current=await tx.interview.findUniqueOrThrow({where:{id},select:{status:true}});
+      if (current.status!=="IN_PROGRESS") throw new Conflict();
+      if (await tx.evaluation.findUnique({where:{answerId}})) return false;
+      const existing=await tx.aiOperation.findUnique({where:{key}});
+      if (existing?.state==="processing" && existing.lease>new Date()) throw new Unavailable();
+      const data={state:"processing",lease:later(60000)};
+      await tx.aiOperation.upsert({where:{key},create:{key,interviewId:id,task:"adaptive",...data},update:data});
+      return true;
+    });
+    if (claimed) {
+      try { await evaluate(session,answerId); }
+      finally { await db.aiOperation.update({where:{key},data:{state:"completed"}}); }
+    }
     const rubric=await db.evaluation.findUniqueOrThrow({where:{answerId}});
     const levels=["EASY","MEDIUM","HARD"] as const;
     const step=rubric.overallScore>=80?1:rubric.overallScore<50?-1:0;
@@ -343,14 +365,17 @@ export async function view(session:Interview) {
     select:{id:true,position:true,content:true,format:true,code:true,options:true,kind:true,
       language:true,metadata:session.mode==="DEBUGGING",explanation:completed,referenceAnswer:completed,correctAnswer:completed,
       answers:{where:{attempt:1},select:{status:true,revision:true,content:true,
-        evaluation:completed?{select:{overallScore:true,strengths:true,improvementSuggestions:true,missingConcepts:true}}:false}}}});
+        evaluation:completed?{select:{aiModel:true,rubricVersion:true,sampleAnswer:true,weaknesses:true,practiceTopics:true,overallScore:true,strengths:true,improvementSuggestions:true,missingConcepts:true}}:false}}}});
   const questions=rows.map(({metadata,...question})=>{
     const behavior=metadata && typeof metadata==="object" && !Array.isArray(metadata) ? metadata.expectedBehavior : null;
     return {...question,expectedBehavior:typeof behavior==="string"?behavior:null};
   });
   const current=questions.find(q=>!q.answers.length || q.answers[0].status==="DRAFT");
   const progress=questions.filter(q=>q.answers.length && q.answers[0].status!=="DRAFT").length;
-  return Response.json({id:session.id,status:session.status,questionCount:session.questionCount,
+  const submission=completed?await db.aiOperation.findUnique({where:{key:hash(["evaluate",session.id])},select:{createdAt:true}}):null;
+  const end=submission && Math.min(submission.createdAt.getTime(),session.deadline?.getTime()??Infinity);
+  const elapsedSeconds=session.startedAt && end!==null?Math.max(0,Math.round((end-session.startedAt.getTime())/1000)):null;
+  return Response.json({elapsedSeconds,id:session.id,status:session.status,questionCount:session.questionCount,
     title:session.title,source:session.source,mode:session.mode,sessionMode:session.sessionMode,topic:session.topic,
     formats:session.formats,answerModes:session.answerModes,difficulty:session.difficulty,duration:session.duration,
     startedAt:session.startedAt,completedAt:session.completedAt,
