@@ -3,7 +3,7 @@ import {createHash} from "node:crypto";
 import {db} from "@/src/lib/db";
 import {applicationUser} from "@/src/lib/auth";
 import type {Prisma, Interview, QuestionFormat} from "@/src/generated/prisma/client";
-import {grade, limit, parseItems, provider, retryDelay, validQuestion, version} from "./provider";
+import {debuggingInstructions, outputMatches, technicalGrade, limit, parseItems, provider, retryDelay, validQuestion, version} from "./provider";
 import {z} from "zod";
 
 const hash = (value:unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -97,7 +97,7 @@ async function generate(session:Interview, format:QuestionFormat, count:number, 
     while (chosen.length<count) {
       const size=Math.min(count-chosen.length,5,Math.max(1,Math.floor(limit("OUTPUT",4096)/1100)));
       const prompt=JSON.stringify({config,count:size,avoid:pool.slice(-8).map(q=>q.content.slice(0,100)),
-        instruction:"Distinct interview questions. Each item: content, referenceAnswer, code for debugging, options (4 strings) for MCQ, correctAnswer (exact string) for MCQ or output prediction."});
+        debugging:mode==="DEBUGGING"?debuggingInstructions:undefined,instruction:"Distinct interview questions. Each item: content, referenceAnswer, code for debugging, options (4 strings) for MCQ, referenceAnswer explaining the correct choice and correctAnswer (exact string) for MCQ or output prediction."});
       const before=chosen.length;
       accept(await call(userId,"generate",fast(),prompt,size));
       if (chosen.length-before<size && ++failures>2) throw new Unavailable();
@@ -122,7 +122,7 @@ export async function prepare(session:Interview) {
     const items=source==="AI_GENERATED" ? await generate(session,format,count,seen) :
       (await db.questionBankItem.findMany({where:{published:true,topic,mode,difficulty,format},take:200}))
         .flatMap(q=>{
-          const item=validQuestion({...q,options:q.options??undefined,correctAnswer:q.correctAnswer??undefined},format);
+          const item=validQuestion({...q,metadata:mode==="DEBUGGING"?{expectedBehavior:q.content,criteria:["Meet the behavior specified in the problem statement","Handle relevant boundary cases"]}:undefined,options:q.options??undefined,correctAnswer:q.correctAnswer??undefined},format);
           if (!item || seen.has(normalized(item.content))) return [];
           seen.add(normalized(item.content));
           return [{...item,bankId:q.id}];
@@ -140,7 +140,7 @@ export async function prepare(session:Interview) {
     await tx.question.createMany({data:questions});
   });
 }
-const submission=z.strictObject({id:z.uuid(),content:z.string().trim().min(1).max(2000),revision:z.number().int().nonnegative().default(0)});
+const submission=z.strictObject({id:z.uuid(),content:z.string().max(2000).refine(value=>Boolean(value.trim())),revision:z.number().int().nonnegative().default(0)});
 const draft=z.strictObject({task:z.literal("draft"),id:z.uuid(),content:z.string().max(2000),revision:z.number().int().nonnegative()});
 class Conflict extends Error {}
 const action=z.discriminatedUnion("task",[
@@ -203,8 +203,10 @@ async function write(session:Interview, data:z.infer<typeof action>) {
     for (const entry of entries) {
       const q=await tx.question.findFirst({where:{interviewId:id,answers:{none:{attempt:1,status:{in:["SUBMITTED","SKIPPED"]}}}},orderBy:{position:"asc"}});
       if (!q || q.id!==entry.id) throw new Conflict();
-      const content="content" in entry?entry.content:"";
+      const raw="content" in entry?entry.content:"";
+      const content=data.task==="submit" && current.mode!=="DEBUGGING"?raw.trim():raw;
       if (q.format==="MCQ" && content && (!Array.isArray(q.options)||!q.options.includes(content))) throw new Conflict();
+      if (q.format==="MCQ" && data.task==="submit" && typeof q.correctAnswer!=="string") throw new Conflict();
       const where={questionId_attempt:{questionId:q.id,attempt:1}};
       const previous=await tx.answer.findUnique({where});
       if ((previous?.revision??0)!==entry.revision) throw new Conflict();
@@ -212,7 +214,7 @@ async function write(session:Interview, data:z.infer<typeof action>) {
         revision:entry.revision+1,submittedAt:data.task==="submit"?new Date():null} as const;
       const answer=await tx.answer.upsert({where,create:{questionId:q.id,...values},update:values});
       if (data.task==="submit" && ["MCQ","OUTPUT_PREDICTION"].includes(q.format??"") && typeof q.correctAnswer==="string") {
-        const correct=q.correctAnswer===content;
+        const correct=q.format==="OUTPUT_PREDICTION"?outputMatches(content,q.correctAnswer):q.correctAnswer===content;
         await tx.evaluation.create({data:evaluation(answer.id,correct?100:0,"local",
           correct?"Correct":"Review the expected answer.",[],q.referenceAnswer??q.correctAnswer)});
       }
@@ -220,30 +222,35 @@ async function write(session:Interview, data:z.infer<typeof action>) {
   });
 }
 
-async function evaluate(session:Interview) {
-  const pending=await db.answer.findMany({where:{question:{interviewId:session.id},status:"SUBMITTED",evaluation:null},
+async function evaluate(session:Interview, answerId?:string) {
+  const pending=await db.answer.findMany({where:{id:answerId,question:{interviewId:session.id},status:"SUBMITTED",evaluation:null},
     include:{question:true},orderBy:{createdAt:"asc"},take:5});
   if (!pending.length) return true;
   const model=session.mode==="DEBUGGING" || session.difficulty==="HARD" ? process.env.AI_REASONING_MODEL??"" : fast();
   const batch=[];
   for (const answer of pending) {
     const q=answer.question;
-    const item={id:q.id,question:q.content,code:q.code,reference:q.referenceAnswer,answer:answer.content};
+    if (q.format==="MCQ") throw new Conflict();
+    const item={id:q.id,question:q.content,code:q.code,...(session.mode==="DEBUGGING"?{format:q.format,language:q.language,criteria:q.metadata,explanation:q.explanation}:{}),reference:q.referenceAnswer,answer:answer.content};
     if (batch.length && (Buffer.byteLength(JSON.stringify([...batch,item]))+650>limit("INPUT",8192) ||
         (batch.length+1)*450>limit("OUTPUT",4096))) break;
     batch.push(item);
   }
-  const prompt=JSON.stringify({instruction:"Grade each answer independently. Return items with id, score (integer 0 to 100), feedback and missing (array of concepts).",batch});
+  const prompt=JSON.stringify({instruction:session.mode==="TECHNICAL"?"Grade only the technical answer content. Ignore accent, identity, emotion and personal characteristics. Return id, integer scores 0-100 for accuracy, clarity of technical explanation, completeness and relevance (keys accuracy, clarity, completeness, relevance), feedback, strengths and missing. Each list contains up to four short technical concepts, at least one between them.": "Assess by inspection only. Accept equivalent alternative algorithms. Compare the answer to the required behavior and criteria. Return id and integer scores 0-100: accuracy for logical correctness, completeness for the entire solution, relevance for relevant edge cases, clarity for understandable logic. Include feedback, strengths and missing (up to four short concepts each, at least one overall). Never claim execution or passing tests.",batch});
   const results=await call(session.userId,"evaluate",model,prompt,batch.length);
   let saved=0;
   for (const item of batch) {
     const matches=results.filter(v=>typeof v==="object" && v!==null && "id" in v && v.id===item.id);
     if (matches.length!==1) continue;
-    const parsed=grade.safeParse(matches[0]);
-    if (!parsed.success) continue;
     const answer=pending.find(a=>a.questionId===item.id)!;
-    const {score,feedback,missing}=parsed.data;
-    await db.evaluation.upsert({where:{answerId:answer.id},update:{},create:evaluation(answer.id,score,model,feedback,missing,item.reference??"")});
+    const base=evaluation(answer.id,0,model,"",[],item.reference??"");
+    const parsed=technicalGrade.safeParse(matches[0]);
+    if (!parsed.success) continue;
+    const g=parsed.data;
+    await db.evaluation.upsert({where:{answerId:answer.id},update:{},create:{...base,
+      accuracyScore:g.accuracy, clarityScore:g.clarity, completenessScore:g.completeness, relevanceScore:g.relevance,
+      overallScore:Math.round((g.accuracy+g.clarity+g.completeness+g.relevance)/4),
+      strengths:g.strengths,missingConcepts:g.missing,improvementSuggestions:[g.feedback]}});
     saved++;
   }
   if (saved!==batch.length) throw new Unavailable();
@@ -291,7 +298,8 @@ async function processEvaluation(session:Interview, retry=false) {
 }
 
 async function nextQuestion(session:Interview, followId?:string) {
-  const {id,topic,difficulty,formats,questionCount}=session;
+  const {id,topic,formats,questionCount}=session;
+  let difficulty=session.difficulty;
   if (session.deadline && session.deadline<=new Date()) throw new Conflict();
   if (session.source!=="AI_GENERATED" || session.status!=="IN_PROGRESS" || !topic) throw new Conflict();
   const questions=await db.question.findMany({where:{interviewId:id},orderBy:{position:"asc"},include:{answers:{where:{attempt:1}}}});
@@ -301,12 +309,25 @@ async function nextQuestion(session:Interview, followId?:string) {
   if (followId && (last.id!==followId || last.answers[0].status!=="SUBMITTED" ||
     questions.filter(q=>q.kind==="FOLLOW_UP").length>=limit("FOLLOW_UPS",2))) throw new Conflict();
   const format=formats[(position-1)%formats.length];
+  let focus:string|undefined;
+  if (session.mode==="TECHNICAL" && last.format==="DESCRIPTIVE" && format==="DESCRIPTIVE" &&
+      last.answers[0].status==="SUBMITTED" && questions.filter(q=>q.kind==="FOLLOW_UP").length<limit("FOLLOW_UPS",2)) {
+    followId=last.id;
+    const answerId=last.answers[0].id;
+    await evaluate(session,answerId);
+    const rubric=await db.evaluation.findUniqueOrThrow({where:{answerId}});
+    const levels=["EASY","MEDIUM","HARD"] as const;
+    const step=rubric.overallScore>=80?1:rubric.overallScore<50?-1:0;
+    difficulty=levels[Math.max(0,Math.min(2,levels.indexOf(last.difficulty)+step))];
+    focus=rubric.missingConcepts[0]??rubric.strengths[0];
+  }
   const prompt=JSON.stringify({topic,difficulty,mode:session.mode,format,count:1,
+    focus,focusInstruction:focus?"Ask a new question explicitly naming the focus concept at the specified difficulty.":undefined,
     previous:last.content,answer:last.answers[0].content,avoid:questions.map(q=>q.content.slice(0,80)),
-    instruction:"Adapt to the previous answer. Return one distinct "+(followId?"follow-up":"question")+" with content, referenceAnswer, code for debugging, 4 options for MCQ, correctAnswer for MCQ or output prediction."});
+    debugging:session.mode==="DEBUGGING"?debuggingInstructions:undefined,instruction:"Adapt to the previous answer. Return one distinct "+(followId?"follow-up":"question")+" with content, referenceAnswer, code for debugging, 4 options for MCQ, correctAnswer for MCQ or output prediction."});
   const values=await call(session.userId,followId?"follow":"generate",fast(),prompt,1);
   const item=validQuestion(values[0],format);
-  if (!item || questions.some(q=>normalized(q.content)===normalized(item.content))) throw new Unavailable();
+  if (!item || (focus && !normalized(item.content).includes(normalized(focus))) || questions.some(q=>normalized(q.content)===normalized(item.content))) throw new Unavailable();
   await db.$transaction(async tx=>{
     await lock(tx,id);
     const current=await tx.interview.findFirst({where:{id,userId:session.userId,status:"IN_PROGRESS"}});
@@ -318,11 +339,15 @@ async function nextQuestion(session:Interview, followId?:string) {
 
 export async function view(session:Interview) {
   const completed=session.status==="COMPLETED";
-  const questions=await db.question.findMany({where:{interviewId:session.id},orderBy:{position:"asc"},
+  const rows=await db.question.findMany({where:{interviewId:session.id},orderBy:{position:"asc"},
     select:{id:true,position:true,content:true,format:true,code:true,options:true,kind:true,
-      referenceAnswer:completed,correctAnswer:completed,
+      language:true,metadata:session.mode==="DEBUGGING",explanation:completed,referenceAnswer:completed,correctAnswer:completed,
       answers:{where:{attempt:1},select:{status:true,revision:true,content:true,
-        evaluation:completed?{select:{overallScore:true,improvementSuggestions:true,missingConcepts:true}}:false}}}});
+        evaluation:completed?{select:{overallScore:true,strengths:true,improvementSuggestions:true,missingConcepts:true}}:false}}}});
+  const questions=rows.map(({metadata,...question})=>{
+    const behavior=metadata && typeof metadata==="object" && !Array.isArray(metadata) ? metadata.expectedBehavior : null;
+    return {...question,expectedBehavior:typeof behavior==="string"?behavior:null};
+  });
   const current=questions.find(q=>!q.answers.length || q.answers[0].status==="DRAFT");
   const progress=questions.filter(q=>q.answers.length && q.answers[0].status!=="DRAFT").length;
   return Response.json({id:session.id,status:session.status,questionCount:session.questionCount,

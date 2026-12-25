@@ -8,8 +8,8 @@ const initial: Configuration = {source:"AI_GENERATED",mode:"TECHNICAL",sessionMo
 const label = (value: string | number) => typeof value === "string" && /^[A-Z_]+$/.test(value) && !["MCQ","SQL","DSA","DBMS"].includes(value)
   ? value.toLowerCase().replaceAll("_"," ") : String(value);
 
-export default function InterviewForm({ draft, draftId = "" }: { draft?: Configuration; draftId?: string }) {
-  const [data,setData] = useState(draft ?? initial);
+export default function InterviewForm({ draft, draftId = "", debugging=false }: { debugging?:boolean; draft?: Configuration; draftId?: string }) {
+  const [data,setData] = useState<Configuration>(draft ?? {...initial,mode:debugging?"DEBUGGING":"TECHNICAL"});
   const [id,setId] = useState(draftId);
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState("");
@@ -44,7 +44,7 @@ export default function InterviewForm({ draft, draftId = "" }: { draft?: Configu
           ...(key==="mode"?{format:"Mixed",topic:topicsFor(value as Configuration["mode"]).includes(current.topic)?current.topic:"JavaScript"}:{}),...(key==="sessionMode"?{duration:value==="PRACTICE"?null:30}:{})}));
       }}>{options.map(option => <option key={option} value={option}>{label(option)}</option>)}</select></label>;
   }
-  return <div className="space-y-6"><h1 className="font-display text-headline-lg">Configure interview</h1>
+  return <div className="space-y-6"><h1 className="font-display text-headline-lg">{debugging?"Debugging Arena":"Configure interview"}</h1>
     <p className="text-on-surface-secondary">Save your configuration before starting an interview.</p>
     <form onSubmit={save} className="grid items-start gap-5 xl:grid-cols-[2fr_1fr]">
       <Card className="p-5"><fieldset disabled={busy} className="grid gap-5 sm:grid-cols-2">

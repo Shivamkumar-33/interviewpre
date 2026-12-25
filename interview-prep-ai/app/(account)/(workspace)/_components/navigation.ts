@@ -5,7 +5,7 @@ export const navigation = [
     { title: "Dashboard", href: "/dashboard", icon: LayoutDashboard, available: true, description: "Your preparation overview." },
     { title: "Configure interview", href: "/interviews/new", icon: Bot, available: true, description: "Save a draft for AI-generated or curated practice." },
     { title: "Question Bank", href: "/question-bank", icon: BookOpen, available: false, description: "Explore curated technical interview questions." },
-    { title: "Debugging Arena", href: "/debugging", icon: Bug, available: false, description: "Practice logical thinking and code correction." },
+    { title: "Debugging Arena", href: "/debugging", icon: Bug, available: true, description: "Practice logical thinking and code correction." },
     { title: "Mock Interviews", href: "/mock-interviews", icon: Timer, available: false, description: "Prepare with realistic, timed interviews." },
     { title: "Resume Interview", href: "/resume-interview", icon: FileText, available: false, description: "Prepare for resume and project-based questions." },
   ] },

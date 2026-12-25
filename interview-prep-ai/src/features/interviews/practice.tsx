@@ -1,11 +1,34 @@
 "use client";
-import {useEffect,useState} from "react";
+import {useCallback,useEffect,useRef,useState} from "react";
+import CodeEditor from "./code-editor";
 import {Button} from "@/components/ui/button";
 
+import {startDictation,type SpeechBrowser} from "./dictation";
+
+function VoiceInput({append,onActive}:{append:(text:string)=>void;onActive:(active:boolean)=>void}) {
+  const active=useRef<ReturnType<typeof startDictation>>(undefined);
+  const [listening,setListening]=useState(false);
+  const [message,setMessage]=useState("");
+  const [interim,setInterim]=useState("");
+  useEffect(()=>()=>{active.current?.dispose();onActive(false);},[onActive]);
+  function start() {
+    setMessage("");
+    active.current=startDictation(window as SpeechBrowser,append,setInterim,setMessage,()=>{
+      active.current=undefined;setListening(false);onActive(false);
+    });
+    setListening(Boolean(active.current));onActive(Boolean(active.current));
+  }
+  return <div className="space-y-2">
+    <p>Type below or dictate. Availability and speech processing depend on your browser. Starting dictation requests microphone access. This app saves the transcript only.</p>
+    <Button onClick={listening?()=>active.current?.stop():start}>{listening?"Stop dictation":"Start dictation"}</Button>
+    <p role="status">{message || (listening?"Microphone active. Listening?":"")}</p>
+    {interim && <p>Interim transcript: {interim}</p>}
+  </div>;
+}
 type Result={
-  status:string;questionCount:number;progress:number;
-  questions:{id:string;position:number;format:string;referenceAnswer?:string;content:string;code:string|null;options:string[]|null;kind:string;
-    answers:{revision:number;status:string;content:string;evaluation:{overallScore:number;improvementSuggestions:string[];missingConcepts:string[]}|null}[]}[];
+  mode:string;status:string;questionCount:number;progress:number;
+  questions:{id:string;position:number;format:string;language:string|null;expectedBehavior?:string;explanation?:string;referenceAnswer?:string;correctAnswer?:string;content:string;code:string|null;options:string[]|null;kind:string;
+    answers:{revision:number;status:string;content:string;evaluation:{overallScore:number;strengths:string[];improvementSuggestions:string[];missingConcepts:string[]}|null}[]}[];
   score:number|null;completed:boolean;deadline:string|null;
 };
 export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
@@ -13,6 +36,7 @@ export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [answers,setAnswers]=useState<Record<string,string>>({});
+  const [dictating,setDictating]=useState(false);
   const [confirming,setConfirming]=useState(false);
   const url="/api/interviews/"+id+"/run";
   useEffect(()=>{
@@ -21,7 +45,10 @@ export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
       .catch(()=>{if (!controller.signal.aborted) setError("Unable to load the interview.");});
     return ()=>controller.abort();
   },[url]);
-  async function send(task:string,extra:object={}) {
+  const pending=useRef(false);
+  const send=useCallback(async (task:string,extra:object={})=>{
+    if (pending.current) return;
+    pending.current=true;
     setBusy(true);
     setError("");
     try {
@@ -33,18 +60,8 @@ export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
         setConfirming(false);
       }
     } catch {setError("Connection interrupted. Refresh to check saved answers.");}
-    finally {setBusy(false);}
-  }
-  function dictate(key:string) {
-    type Recognition={start:()=>void;onresult:(e:{results:{transcript:string}[][]})=>void;onerror:()=>void};
-    const browser=window as Window & {SpeechRecognition?:new()=>Recognition;webkitSpeechRecognition?:new()=>Recognition};
-    const Speech=browser.SpeechRecognition??browser.webkitSpeechRecognition;
-    if (!Speech) return setError("Speech recognition unavailable. Type your answer instead.");
-    const recognition=new Speech();
-    recognition.onresult=e=>setAnswers(a=>({...a,[key]:e.results[0][0].transcript}));
-    recognition.onerror=()=>setError("Unable to transcribe. Type your answer instead.");
-    recognition.start();
-  }
+    finally {pending.current=false;setBusy(false);}
+  },[url]);
   const current=result?.questions.find(q=>!q.answers.length || q.answers[0].status==="DRAFT");
   const active=result?.status==="IN_PROGRESS";
   const [expired,setExpired]=useState(false);
@@ -53,29 +70,44 @@ export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
     const timer=setTimeout(()=>setExpired(true),Math.max(0,Date.parse(result.deadline)-Date.now()));
     return ()=>clearTimeout(timer);
   },[result?.deadline]);
-  const value=current ? answers[current.id]??current.answers[0]?.content??"" : "";
+  const editing=result?.mode==="DEBUGGING" && current?.format!=="OUTPUT_PREDICTION";
+  const starter=editing ? current?.code??"" : "";
+  const value=current ? answers[current.id]??current.answers[0]?.content??starter : "";
   const entry={id:current?.id,revision:current?.answers[0]?.revision??0};
+  const questionId=current?.id;
+  const revision=entry.revision;
+  const saved=current?.answers[0]?.content??starter;
+  useEffect(()=>{
+    if (!active || expired || busy || error || !questionId || current?.format==="MCQ" || value===saved || value.length>2000) return;
+    const timer=setTimeout(()=>void send("draft",{id:questionId,revision,content:value}),750);
+    return ()=>clearTimeout(timer);
+  },[active,expired,busy,error,questionId,current?.format,value,saved,revision,send]);
   return <section className="space-y-5">
-    <p role="status">{busy?"Saving?":error}</p>
+    <p role="status">{busy?"Working?":error || (active && current?.answers[0]?.status==="DRAFT" && value===saved?"Draft saved":"")}</p>
     {error && <Button onClick={()=>location.reload()}>Reload saved session</Button>}
     {result && <div className="space-y-2">
       <p>{result.progress} of {result.questionCount} questions answered or skipped</p>
       <progress className="w-full" aria-label="Interview progress" value={result.progress} max={result.questionCount}/>
       {result.deadline && <p>Deadline {new Date(result.deadline).toLocaleString()}</p>}
     </div>}
-    {active && current && !expired && <article className="space-y-3 rounded border border-border p-4">
+    {active && current && !expired && <article className="min-w-0 space-y-3 rounded border border-border p-4">
       <h2 className="text-title-md">{current.position}. {current.content}</h2>
-      {current.code && <pre className="overflow-auto">{current.code}</pre>}
-      <fieldset disabled={busy} className="space-y-3">
+      {result.mode==="DEBUGGING" && <p className="capitalize">{current.format.toLowerCase().replaceAll("_"," ")}</p>}
+      {current.expectedBehavior && current.expectedBehavior!==current.content && <p>{current.expectedBehavior}</p>}
+      {current.code && !editing && <pre className="overflow-auto">{current.code}</pre>}
+      <fieldset className="min-w-0 space-y-3"><legend>Your answer</legend>
         {current.options?.length ? current.options.map(option=><label key={option} className="block">
           <input type="radio" name={current.id} checked={value===option} onChange={()=>setAnswers({...answers,[current.id]:option})}/> {option}
-        </label>):<textarea className={"w-full rounded border border-border bg-surface p-3 "+(current.code?"font-mono":"")}
-          aria-label="Answer" maxLength={2000} value={value} onChange={e=>setAnswers({...answers,[current.id]:e.target.value})}/>}
-        {voice && current.format==="DESCRIPTIVE" && <Button onClick={()=>dictate(current.id)}>Dictate</Button>}
+        </label>):editing?<CodeEditor key={current.id} language={current.language??"plaintext"} original={starter} value={value} onChange={text=>setAnswers(previous=>({...previous,[current.id]:text}))}/>:<textarea className={"w-full rounded border border-border bg-surface p-3 "+(current.code?"font-mono":"")}
+          aria-label="Answer" aria-describedby="answer-length" maxLength={2000} value={value} onChange={e=>setAnswers({...answers,[current.id]:e.target.value})}/>}
+        {!current.options && <p id="answer-length">{value.length} / 2000 characters. Enter at least one non-space character.</p>}
+        {voice && current.format==="DESCRIPTIVE" && <VoiceInput key={current.id} onActive={setDictating} append={text=>setAnswers(previous=>({
+          ...previous,[current.id]:[previous[current.id]??saved,text].filter(Boolean).join(" ")
+        }))}/>}
         <div className="flex flex-wrap gap-2">
-          <Button disabled={!value.trim()} onClick={()=>send("submit",{answers:[{...entry,content:value}]})}>Submit answer</Button>
-          <Button onClick={()=>send("draft",{...entry,content:value})}>Save draft</Button>
-          <Button onClick={()=>send("skip",entry)}>Skip</Button>
+          <Button disabled={busy || dictating || !value.trim() || value.length>2000} onClick={()=>send("submit",{answers:[{...entry,content:value}]})}>Submit answer</Button>
+          <Button disabled={busy || value.length>2000} onClick={()=>send("draft",{...entry,content:value})}>Save draft</Button>
+          <Button disabled={busy} onClick={()=>send("skip",entry)}>Skip</Button>
         </div>
       </fieldset>
     </article>}
@@ -83,7 +115,7 @@ export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
       {["DRAFT","CREATED"].includes(result.status) && <Button onClick={()=>send("start")}>Start interview</Button>}
       {active && !current && !expired && result.progress<result.questionCount && <>
         <Button onClick={()=>send("next")}>Next question</Button>
-        {result.questions.at(-1)?.answers[0]?.status==="SUBMITTED" && <Button onClick={()=>send("follow",{id:result.questions.at(-1)?.id})}>Follow-up</Button>}
+        {result.mode!=="TECHNICAL" && result.questions.at(-1)?.answers[0]?.status==="SUBMITTED" && <Button onClick={()=>send("follow",{id:result.questions.at(-1)?.id})}>Follow-up</Button>}
       </>}
       {active && (expired || result.progress===result.questionCount) && (confirming?
         <><p>Submit this interview? Answers will be locked.</p><Button onClick={()=>send("complete")}>Confirm submission</Button>
@@ -100,8 +132,16 @@ export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
         <h3>{q.position}. {q.content}</h3>
         {q.code && <pre className="overflow-auto">{q.code}</pre>}
         <p className="whitespace-pre-wrap">{q.answers[0]?.content || "Skipped"}</p>
-        {q.answers[0]?.evaluation && <p>{q.answers[0].evaluation.overallScore}% ? {q.answers[0].evaluation.improvementSuggestions.join(" ")} {q.answers[0].evaluation.missingConcepts.join(", ")}</p>}
-        <p>Reference answer {q.referenceAnswer}</p>
+        {q.answers[0]?.evaluation && <div>
+          <p>{result.mode==="DEBUGGING" && (q.format==="OUTPUT_PREDICTION"?"Output comparison ? ":"AI assessment by inspection ? ")}Score: {q.answers[0].evaluation.overallScore}%</p>
+          {!!q.answers[0].evaluation.strengths.length && <p>Demonstrated understanding: {q.answers[0].evaluation.strengths.join(", ")}</p>}
+          {!!q.answers[0].evaluation.missingConcepts.length && <p>Missing concepts: {q.answers[0].evaluation.missingConcepts.join(", ")}</p>}
+          <p>{q.answers[0].evaluation.improvementSuggestions.join(" ")}</p>
+        </div>}
+        {q.format==="MCQ" && <p>Correct option: {q.correctAnswer}</p>}
+        {q.format==="OUTPUT_PREDICTION" && <pre className="overflow-auto">Expected output{String.fromCharCode(10)}{q.correctAnswer}</pre>}
+        <p className="whitespace-pre-wrap">Reference answer {q.referenceAnswer}</p>
+        {q.explanation && <p>{q.explanation}</p>}
       </article>)}
     </>}
   </section>;

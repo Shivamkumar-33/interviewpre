@@ -70,17 +70,18 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     assert.equal((await call("PATCH",base,draft.id)).status,409);
     assert.equal(await ownedDraft(draft.id,ids[0]),null);
     const {runInterview}=await import("../../src/features/interviews/ai.ts");
-    Object.assign(process.env,{AI_FAST_MODEL:randomUUID(),GROQ_API_KEY:"fixture",CRON_SECRET:"fixture",AI_RESERVE:"0"});
+    Object.assign(process.env,{AI_FAST_MODEL:randomUUID(),GROQ_API_KEY:"fixture",CRON_SECRET:"fixture",AI_RESERVE:"0",AI_RPM:"100"});
     const run=(id,task,extra={})=>runInterview(new Request(process.env.APP_ORIGIN,{method:"POST",headers:{origin:process.env.APP_ORIGIN},body:JSON.stringify({task,...extra})}),id);
     const create=async()=> (await (await call("POST",{...base,format:"Written answers"},undefined,randomUUID())).json()).id;
     let calls=0;
     let partial=true;
+    let omitFocus=true;
     globalThis.fetch=async (url,options)=>{
       assert.equal(new URL(url).hostname,"api.groq.com");
       calls++;
       const data=JSON.parse(JSON.parse(options.body).messages.at(-1).content);
-      const items=data.batch ? data.batch.slice(0,partial?1:5).map(({id})=>({id,score:80,feedback:"Good",missing:[]})) :
-        Array.from({length:data.count},(_,i)=>({content:"Question "+calls+"-"+i,referenceAnswer:"Answer"}));
+      const items=data.batch ? data.batch.slice(0,partial?1:5).map(({id})=>({id,accuracy:80,clarity:80,completeness:80,relevance:80,strengths:["indexes"],feedback:"Good",missing:["selectivity"]})) :
+        Array.from({length:data.count},(_,i)=>({content:(data.focus && !omitFocus?data.focus+" ":"")+"Question "+calls+"-"+i,referenceAnswer:"Answer"}));
       return Response.json({id:"test",model:"fixture",created:1,choices:[{index:0,message:{role:"assistant",content:JSON.stringify({items})},finish_reason:"stop"}],usage:{prompt_tokens:20,completion_tokens:30,total_tokens:50}});
     };
     const id=await create();
@@ -103,7 +104,23 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
       const submissions=await Promise.all([run(id,"submit",body),run(id,"submit",body)]);
       assert.deepEqual(submissions.map(r=>r.status).sort(),[200,409]);
       assert.equal((await run(id,"draft",draft)).status,409);
-      if(position<5) current=(await (await run(id,"next")).json()).current;
+      if(position===1) {
+        assert.equal((await run(id,"next")).status,503);
+        omitFocus=false;
+      }
+      if(position<5) {
+        const next=await run(id,"next");
+        assert.equal(next.status,200);
+        const child=(await next.json()).current;
+        if(position<=2) {
+          assert.match(child.content,/selectivity/);
+          const row=await db.question.findUnique({where:{id:child.id}});
+          assert.equal(row.parentQuestionId,current.id);
+          assert.equal(row.difficulty,"HARD");
+          assert.equal((await run(id,"follow",{id:current.id})).status,409);
+        }
+        current=child;
+      }
     }
     assert.equal((await run(id,"next")).status,409);
     assert.equal((await run(id,"complete")).status,200);
@@ -116,13 +133,57 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     const config={...base,source:"CURATED",mode:"DEBUGGING",format:"Code debugging"};
     const fresh=()=>interviewRequest(new Request(process.env.APP_ORIGIN,{method:"POST",headers:{origin:process.env.APP_ORIGIN,"Idempotency-Key":randomUUID()},body:JSON.stringify(config)}));
     assert.equal((await fresh()).status,422);
-    await db.questionBankItem.createMany({data:Array.from({length:5},(_,i)=>({authorId:ids[0],content:"Debug "+i,code:"select 1",referenceAnswer:"Correct",mode:"DEBUGGING",format:"CODE_DEBUGGING",difficulty:"MEDIUM",topic:"SQL",published:true}))});
+    await db.questionBankItem.createMany({data:Array.from({length:5},(_,i)=>({authorId:ids[0],content:"Debug "+i,code:"select 1",language:"sql",explanation:"Select the requested value.",referenceAnswer:"Correct",mode:"DEBUGGING",format:"CODE_DEBUGGING",difficulty:"MEDIUM",topic:"SQL",published:true}))});
     const curated=await (await fresh()).json();
     assert.equal(curated.status,"CREATED");
     const started=await (await run(curated.id,"start")).json();
     assert.equal(started.questions.length,5);
     assert.equal((await run(curated.id,"skip",{id:started.current.id,revision:0})).status,200);
     assert.equal((await run(curated.id,"abandon")).status,200);
+    const arenaFormats=["OUTPUT_PREDICTION","PSEUDOCODE_FIX","CODE_COMPLETION","CODE_DEBUGGING","OUTPUT_PREDICTION"];
+    await db.questionBankItem.createMany({data:arenaFormats.map((format,i)=>({
+      authorId:ids[0],format,mode:"DEBUGGING",topic:"Python",difficulty:"MEDIUM",published:true,
+      content:"Return the sum of two integers. Exercise "+i,language:format==="PSEUDOCODE_FIX"?"pseudocode":"python",
+      code:format==="OUTPUT_PREDICTION"?"print('  3')":"return a - b",referenceAnswer:"return a + b",
+      explanation:"Addition is required.",...(format==="OUTPUT_PREDICTION"?{correctAnswer:"  3"}:{})
+    }))});
+    const arena=(await (await call("POST",{...config,topic:"Python",format:"Mixed"},undefined,randomUUID())).json()).id;
+    let practice=await (await run(arena,"start")).json();
+    process.env.AI_REASONING_MODEL="fixture";
+    for(const [i,format] of arenaFormats.entries()) {
+      const q=practice.current;
+      assert.equal(q.format,format);
+      for(const field of ["correctAnswer","referenceAnswer","explanation","metadata"]) assert.equal(q[field],undefined);
+      assert.equal((await run(arena,"draft",{id:q.id,revision:0,content:""})).status,200);
+      const resumed=await (await call("GET",undefined,arena)).json();
+      assert.equal(resumed.current.answers[0].content,"");
+      practice=await (await run(arena,"submit",{answers:[{id:q.id,revision:1,content:format==="OUTPUT_PREDICTION"?(i===0?"  3":"3"):"return b + a"}]})).json();
+      assert.equal(practice.questions[i].answers[0].evaluation,undefined);
+    }
+    await run(arena,"complete");
+    practice=await (await run(arena,"evaluate")).json();
+    assert.equal(practice.status,"COMPLETED");
+    assert.deepEqual(practice.questions.map(q=>q.answers[0].evaluation.overallScore),[100,80,80,80,0]);
+    assert.equal(practice.questions[1].explanation,"Addition is required.");
+    const mcq={...base,source:"CURATED",format:"MCQ"};
+    await db.questionBankItem.createMany({data:Array.from({length:5},(_,i)=>({authorId:ids[0],content:"Pick "+i,
+      options:["A","B","C","D"],correctAnswer:"A",referenceAnswer:"A satisfies the constraint.",mode:"TECHNICAL",
+      format:"MCQ",difficulty:"MEDIUM",topic:"SQL",published:true}))});
+    const quiz=(await (await call("POST",mcq,undefined,randomUUID())).json()).id;
+    let snapshot=await (await run(quiz,"start")).json();
+    const baseline=calls;
+    for(let i=0;i<5;i++) {
+      const submit=content=>run(quiz,"submit",{answers:[{id:snapshot.current.id,revision:0,content}]});
+      assert.equal(snapshot.current.correctAnswer,undefined);
+      assert.equal((await submit("foreign")).status,409);
+      snapshot=await (await submit(i===0?"B":"A")).json();
+      assert.equal(snapshot.questions[i].answers[0].evaluation,undefined);
+    }
+    await run(quiz,"complete");
+    snapshot=await (await run(quiz,"evaluate")).json();
+    assert.deepEqual(snapshot.questions.map(q=>q.answers[0].evaluation.overallScore),[0,100,100,100,100]);
+    assert.equal(snapshot.score,80);
+    assert.equal(calls,baseline);
     await db.questionBankItem.deleteMany({where:{authorId:ids[0]}});
   } finally { await db.user.deleteMany({where:{id:{in:ids}}}); await db.$disconnect(); }
 });

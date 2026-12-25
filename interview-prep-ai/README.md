@@ -105,3 +105,23 @@ UTF-8 bytes and overhead. It is an estimate, not a model tokenizer.
 Run node --test prisma/tests/provider.mjs prisma/tests/interviews.mjs with
 TEST_DATABASE_URL pointing at a disposable migrated loopback database.
 Never place database files under .next, which the build clears.
+
+Technical descriptive answers autosave after a pause. In voice-enabled sessions,
+start browser dictation to request microphone access. Final text is editable.
+Availability and processing vary by browser. The application stores text only.
+For AI-generated descriptive sessions, Next question uses the previous answer's
+technical rubric to generate a follow-up within the session and follow-up limits.
+Detailed feedback and MCQ explanations appear after completion.
+
+## Debugging Arena
+
+Open `/debugging` to configure an Arena session. Predict the exact output, repair
+pseudocode, complete missing logic, or correct a defect. The code editor loads
+on demand and offers a plain-text alternative. Reset restores the question's
+original snippet. Edits autosave after a pause. Use Save draft before leaving.
+
+Output comparison preserves case and whitespace and treats CRLF and LF equally.
+For editing questions, the configured reasoning model assesses the submitted
+text against the intended behavior, reference solution, and rubric. Equivalent
+solutions are allowed. These scores are model judgments. Submitted code is
+never executed. Reference solutions and explanations appear after completion.
