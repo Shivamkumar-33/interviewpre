@@ -35,9 +35,10 @@ removes its dependent questions, answers, evaluations and bookmarks.
 3. Configure `DATABASE_URL` with the restricted login and Supabase transaction
    pooler, `DIRECT_URL` with the migration owner and direct connection (or
    session pooler if IPv4 is required), and optionally `SHADOW_DATABASE_URL`
-   with a separate, disposable development database. Use verified TLS for
-   hosted connections. If a certificate is required, configure the provider CA
-   in the driver/connection setup. Keep credentials outside Git.
+   with a separate, disposable development database. All remote database URLs
+   require `sslmode=verify-full` and a trusted CA path in `sslrootcert`.
+   Use the same TLS settings with the optional bank-admin login. Local loopback
+   development accepts a URL without TLS parameters. Keep credentials outside Git.
 4. Inspect any existing private schema and migration history before applying
    migrations. Once the database is confirmed safe to migrate, run
 
@@ -66,7 +67,7 @@ verify changes. Production schema deployment is a separate migration step.
 The npm overrides pin patched `effect` and `mysql2` transitive dependencies
 while retaining Prisma 7. Recheck the overrides when updating Prisma.
 
-Run `npm run db:test` from the project root to exercise disposable runtime fixtures and inspect permissions with the migration owner. Both transactions roll back. The migration ledger is in `public`. Use the verified TLS parameters in `.env.example` with the bundled public Supabase CA.
+Run `npm run db:test` from the project root to verify effective runtime permissions and exercise constraint and cascade fixtures with the disposable database owner. Both transactions roll back. The migration ledger is in `public`. Use the verified TLS parameters in `.env.example` with the bundled public Supabase CA.
 
 ## Clerk account setup
 
@@ -78,7 +79,7 @@ Run `npm run db:test` from the project root to exercise disposable runtime fixtu
 
 Server reads resolve the Clerk session to the internal user UUID. Scope every future resource query by that UUID. Profile reconciliation requests the current verified primary email from Clerk, so provider outages can temporarily prevent access. Signed deletion clears the local name, email and image while retaining the Clerk ID, UUID and linked interview data. The terminal row blocks later deliveries from restoring that identity. Review separate data-erasure requests against this retention policy. Account recovery, delivery and OAuth acceptance checks require a development Clerk instance and disposable accounts.
 
-After building, run `node --test prisma/tests/clerk.mjs` with TEST_DATABASE_URL set to a migrated disposable loopback database. This test exercises signed HTTP deliveries using a local simulated Clerk API and temporary identities. It does not contact a live Clerk instance.
+After building, run `node --test prisma/tests/clerk.mjs` with owner and runtime test URLs set for the same migrated disposable loopback database. This test exercises signed HTTP deliveries using a local simulated Clerk API and temporary identities. It does not contact a live Clerk instance.
 
 ## Shared interview sessions
 
@@ -185,11 +186,12 @@ Interview creation allows 30 new sessions per account per rolling hour, includin
 ## Tests and limitations
 
 Run `npm run lint`, `npm run typecheck`, and `npm run build`. Run unit tests
-with `node --test prisma/tests/evaluation.mjs prisma/tests/provider.mjs prisma/tests/dictation.mjs prisma/tests/request-body.mjs prisma/tests/configuration.mjs`.
+with `node --test prisma/tests/database-url.mjs prisma/tests/evaluation.mjs prisma/tests/provider.mjs prisma/tests/dictation.mjs prisma/tests/request-body.mjs prisma/tests/configuration.mjs`.
 Use a disposable PostgreSQL database on 127.0.0.1 with a name ending in
 `_test`. Set `TEST_DATABASE_URL` to its owner URL and
 `TEST_RUNTIME_DATABASE_URL` to its restricted runtime URL before running
-`npm run db:test`. Run the interview and Clerk integration tests using
+`npm run db:test`. Also set `TEST_BANK_ADMIN_DATABASE_URL` to the same database
+using its bank-admin login for the interview integration test. Run both integration tests using
 `node --test prisma/tests/interviews.mjs prisma/tests/clerk.mjs` against the
 isolated database.
 

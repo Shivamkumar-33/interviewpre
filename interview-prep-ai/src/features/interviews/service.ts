@@ -1,4 +1,5 @@
 import "server-only";
+import { isSameOrigin } from "@/src/lib/request-origin";
 import { readBody, RequestBodyError } from "@/src/lib/request-body";
 import { BudgetLimit, prepare, view } from "./ai";
 import { z } from "zod";
@@ -30,6 +31,7 @@ export async function ownedDraft(id: string, userId: string) {
 }
 export async function interviewRequest(req: Request, id?: string) {
   try {
+    if (req.method !== "GET" && !isSameOrigin(req)) return error(403,"Invalid request origin.");
     const account = await applicationUser();
     if (account.status !== 200) return error(account.status,"Account access required.");
     const userId = account.user.id;
@@ -42,7 +44,6 @@ export async function interviewRequest(req: Request, id?: string) {
       const session = await db.interview.findFirst({where});
       return session ? view(session) : missing();
     }
-    if (!process.env.APP_ORIGIN || req.headers.get("origin") !== new URL(process.env.APP_ORIGIN).origin) return error(403,"Invalid request origin.");
     let body: unknown;
     try {
       body = JSON.parse(await readBody(req));

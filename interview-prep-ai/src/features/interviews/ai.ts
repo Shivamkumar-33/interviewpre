@@ -1,4 +1,5 @@
 import "server-only";
+import { isSameOrigin } from "@/src/lib/request-origin";
 import { readBody, RequestBodyError } from "@/src/lib/request-body";
 import {createHash} from "node:crypto";
 import {db} from "@/src/lib/db";
@@ -405,6 +406,7 @@ export async function view(session:Interview) {
 
 export async function runInterview(req:Request,id:string) {
   try {
+    if (req.method !== "GET" && !isSameOrigin(req)) return new Response(null,{status:403});
     const account=await applicationUser();
     if (account.status!==200) return new Response(null,{status:account.status});
     if (!z.uuid().safeParse(id).success) return new Response(null,{status:400});
@@ -412,7 +414,6 @@ export async function runInterview(req:Request,id:string) {
     const session=await db.interview.findFirst({where});
     if (!session) return new Response(null,{status:404});
     if (req.method==="GET") return await view(session);
-    if (!process.env.APP_ORIGIN || req.headers.get("origin")!==new URL(process.env.APP_ORIGIN).origin) return new Response(null,{status:403});
     let body: unknown;
     try {
       body = JSON.parse(await readBody(req));

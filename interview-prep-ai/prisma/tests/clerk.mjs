@@ -13,6 +13,11 @@ test("Clerk delivery, reconciliation and retention", { timeout: 20000 }, async t
   const connectionString = process.env.TEST_DATABASE_URL;
   assert.ok(connectionString && new URL(connectionString).hostname === "127.0.0.1",
     "Set TEST_DATABASE_URL to a migrated, disposable loopback database");
+  const owner = new URL(connectionString);
+  assert.match(owner.pathname, /_test$/);
+  const runtime = new URL(process.env.TEST_RUNTIME_DATABASE_URL);
+  assert.equal(runtime.host, owner.host);
+  assert.equal(runtime.pathname, owner.pathname);
   const db = new Client({ connectionString });
   await db.connect();
   const identities = [randomUUID(), randomUUID()].map(id => "user_" + id);
@@ -41,7 +46,7 @@ test("Clerk delivery, reconciliation and retention", { timeout: 20000 }, async t
   const origin = "http://127.0.0.1:" + port;
   const secret = "whsec_" + randomBytes(32).toString("base64");
   const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-p", String(port), "-H", "127.0.0.1"], {
-    windowsHide: true, stdio: "inherit", env: { ...process.env, DATABASE_URL: connectionString,
+    windowsHide: true, stdio: "inherit", env: { ...process.env, DATABASE_URL: runtime.href,
       APP_ORIGIN: origin, CLERK_TELEMETRY_DISABLED: "1", CLERK_API_URL: "http://127.0.0.1:" + provider.address().port,
       CLERK_SECRET_KEY: "sk_test_" + randomBytes(24).toString("hex"),
       NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_" + Buffer.from("fixture.clerk.accounts.dev$").toString("base64"),
@@ -65,11 +70,12 @@ test("Clerk delivery, reconciliation and retention", { timeout: 20000 }, async t
   for (const method of ["GET", "PATCH"]) {
     assert.equal((await fetch(origin + "/api/interviews/" + randomUUID(), { method })).status, 401);
   }
+  assert.equal((await fetch(origin + "/api/interviews", { headers: { cookie: "__session=invalid" } })).status, 401);
+  assert.equal((await fetch(origin + "/api/question-bank", { method: "POST" })).status, 401);
   const signer = new Webhook(secret);
-  async function deliver(type, id, valid = true) {
+  async function deliver(type, id, valid = true, now = new Date()) {
     const body = JSON.stringify({ type, data: { id } });
     const message = randomUUID();
-    const now = new Date();
     return (await fetch(origin + "/api/webhooks/clerk", { method: "POST", body,
       headers: { "svix-id": message, "svix-timestamp": String(Math.floor(now.getTime()/1000)),
         "svix-signature": valid ? signer.sign(message, now, body) : "invalid" } })).status;
@@ -79,6 +85,9 @@ test("Clerk delivery, reconciliation and retention", { timeout: 20000 }, async t
   }
   const [first, second] = identities;
   assert.equal(await deliver("user.created", first, false), 400);
+  assert.equal(await deliver("user.created", first, true, new Date(Date.now() - 600_000)), 400);
+  assert.equal(await deliver("user.updated", 42), 400);
+  assert.equal(await deliver("user.deleted", ""), 400);
   verified = false;
   assert.equal(await deliver("user.created", first), 204);
   assert.equal(await row(first), undefined);

@@ -10,7 +10,7 @@ async function check(key, expectedRole, inspect) {
   try {
     await client.connect();
 
-    await client.query(key === "TEST_DATABASE_URL" ? "BEGIN READ ONLY" : "BEGIN");
+    await client.query("BEGIN");
     try {
       const result = await client.query("SELECT current_user");
       assert.equal(result.rows[0].current_user, expectedRole);
@@ -25,9 +25,24 @@ async function check(key, expectedRole, inspect) {
 }
 
 async function main() {
-  const runtime = check("TEST_RUNTIME_DATABASE_URL", "interview_runtime", client =>
-    client.query(readFileSync(new URL("./constraints.sql", import.meta.url), "utf8")));
+  const runtime = check("TEST_RUNTIME_DATABASE_URL", "interview_runtime", async client => {
+    const { rows } = await client.query(`SELECT relname FROM pg_class c
+      WHERE relnamespace='app_private'::regnamespace AND relkind='r'
+        AND (has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          OR (relname='bookmarks' AND has_table_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE'))
+          OR (relname='questions' AND has_table_privilege(current_user,c.oid,'UPDATE')))`);
+    assert.deepEqual(rows, []);
+    await client.query("SELECT id FROM app_private.users LIMIT 0");
+  });
   const owner = check("TEST_DATABASE_URL", "postgres", async client => {
+    await client.query(readFileSync(new URL("./constraints.sql", import.meta.url), "utf8"));
+    const roles = await client.query(`SELECT rolname FROM pg_roles
+      WHERE rolname IN ('interview_runtime', 'interview_bank_admin')
+        AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+        AND NOT EXISTS (SELECT FROM pg_roles other WHERE other.oid <> pg_roles.oid
+          AND pg_has_role(pg_roles.oid, other.oid, 'MEMBER'))
+      ORDER BY rolname`);
+    assert.deepEqual(roles.rows.map(row => row.rolname), ["interview_bank_admin", "interview_runtime"]);
     const { rows } = await client.query(`
       SELECT c.relname, c.relrowsecurity AND EXISTS (
         SELECT FROM pg_policies p WHERE p.schemaname='app_private' AND p.tablename=c.relname

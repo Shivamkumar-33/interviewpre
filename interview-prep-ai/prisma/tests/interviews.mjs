@@ -11,7 +11,10 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
   const url = new URL(process.env.TEST_DATABASE_URL);
   assert.equal(url.hostname,"127.0.0.1");
   assert.match(url.pathname, /_test$/);
-  process.env.DATABASE_URL = url.href;
+  const runtime = new URL(process.env.TEST_RUNTIME_DATABASE_URL);
+  assert.equal(runtime.host, url.host);
+  assert.equal(runtime.pathname, url.pathname);
+  process.env.DATABASE_URL = runtime.href;
   process.env.APP_ORIGIN = "http://localhost:3000";
   registerHooks({resolve(specifier,context,next) {
     if (specifier === "server-only") return {url:"data:text/javascript,export {}",shortCircuit:true};
@@ -24,6 +27,9 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     return next(specifier,context);
   }});
   const {db} = await import("../../src/lib/db.ts");
+  const { PrismaClient } = await import("../../src/generated/prisma/client.ts");
+  const { PrismaPg } = await import("@prisma/adapter-pg");
+  const fixtures = new PrismaClient({ adapter: new PrismaPg({ connectionString: url.href, max: 1 }, { schema: "app_private" }) });
   const {interviewRequest, ownedDraft} = await import("../../src/features/interviews/service.ts");
   const {dashboardOverview} = await import("../../src/features/dashboard/queries.ts");
   const ids = [];
@@ -159,7 +165,7 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     const config={...base,source:"CURATED",mode:"DEBUGGING",format:"Code debugging"};
     const fresh=()=>interviewRequest(new Request(process.env.APP_ORIGIN,{method:"POST",headers:{origin:process.env.APP_ORIGIN,"Idempotency-Key":randomUUID()},body:JSON.stringify(config)}));
     assert.equal((await fresh()).status,422);
-    await db.questionBankItem.createMany({data:Array.from({length:5},(_,i)=>({authorId:ids[0],content:"Debug "+i,code:"select 1",language:"sql",explanation:"Select the requested value.",referenceAnswer:"Correct",mode:"DEBUGGING",format:"CODE_DEBUGGING",difficulty:"MEDIUM",topic:"SQL",published:true}))});
+    await fixtures.questionBankItem.createMany({data:Array.from({length:5},(_,i)=>({authorId:ids[0],content:"Debug "+i,code:"select 1",language:"sql",explanation:"Select the requested value.",referenceAnswer:"Correct",mode:"DEBUGGING",format:"CODE_DEBUGGING",difficulty:"MEDIUM",topic:"SQL",published:true}))});
     const curated=await (await fresh()).json();
     assert.equal(curated.status,"CREATED");
     const started=await (await run(curated.id,"start")).json();
@@ -167,7 +173,7 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     assert.equal((await run(curated.id,"skip",{id:started.current.id,revision:0})).status,200);
     assert.equal((await run(curated.id,"abandon")).status,200);
     const arenaFormats=["OUTPUT_PREDICTION","PSEUDOCODE_FIX","CODE_COMPLETION","CODE_DEBUGGING","OUTPUT_PREDICTION"];
-    await db.questionBankItem.createMany({data:arenaFormats.map((format,i)=>({
+    await fixtures.questionBankItem.createMany({data:arenaFormats.map((format,i)=>({
       authorId:ids[0],format,mode:"DEBUGGING",topic:"Python",difficulty:"MEDIUM",published:true,
       content:"Return the sum of two integers. Exercise "+i,language:format==="PSEUDOCODE_FIX"?"pseudocode":"python",
       code:format==="OUTPUT_PREDICTION"?"print('  3')":"return a - b",referenceAnswer:"return a + b",
@@ -192,7 +198,7 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     assert.deepEqual(practice.questions.map(q=>q.answers[0].evaluation.overallScore),[100,80,80,80,0]);
     assert.equal(practice.questions[1].explanation,"Addition is required.");
     const mcq={...base,source:"CURATED",format:"MCQ"};
-    await db.questionBankItem.createMany({data:Array.from({length:5},(_,i)=>({authorId:ids[0],content:"Pick "+i,
+    await fixtures.questionBankItem.createMany({data:Array.from({length:5},(_,i)=>({authorId:ids[0],content:"Pick "+i,
       options:["A","B","C","D"],correctAnswer:"A",referenceAnswer:"A satisfies the constraint.",mode:"TECHNICAL",
       format:"MCQ",difficulty:"MEDIUM",topic:"SQL",published:true}))});
     const quiz=(await (await call("POST",mcq,undefined,randomUUID())).json()).id;
@@ -210,8 +216,9 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     assert.deepEqual(snapshot.questions.map(q=>q.answers[0].evaluation.overallScore),[0,100,100,100,100]);
     assert.equal(snapshot.score,80);
     assert.equal(calls,baseline);
-    const adminUrl = new URL(url);
-    adminUrl.username = "interview_bank_admin";
+    const adminUrl = new URL(process.env.TEST_BANK_ADMIN_DATABASE_URL);
+    assert.equal(adminUrl.host, url.host);
+    assert.equal(adminUrl.pathname, url.pathname);
     process.env.BANK_ADMIN_DATABASE_URL = adminUrl.href;
     process.env.CLERK_BANK_ADMIN_IDS = "user_fixture_admin";
     const { POST: bankWrite } = await import("../../app/api/question-bank/route.ts");
@@ -226,13 +233,12 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     assert.equal((await bankRequest(form,"http://example.test")).status,403);
     assert.match((await bankRequest({...form,correctAnswer:"E"})).headers.get("location"), /result=invalid$/);
     assert.match((await bankRequest(form)).headers.get("location"), /result=saved$/);
-    const item = await db.questionBankItem.findFirstOrThrow({where:{content}});
+    const item = await fixtures.questionBankItem.findFirstOrThrow({where:{content}});
     assert.equal(item.published,false);
     assert.match((await bankRequest({task:"publish",id:item.id})).headers.get("location"), /result=saved$/);
-    assert.equal((await db.questionBankItem.findUniqueOrThrow({where:{id:item.id}})).published,true);
+    assert.equal((await fixtures.questionBankItem.findUniqueOrThrow({where:{id:item.id}})).published,true);
     await bankRequest({task:"unpublish",id:item.id});
-    assert.equal((await db.questionBankItem.findUniqueOrThrow({where:{id:item.id}})).published,false);
-    await db.questionBankItem.deleteMany({where:{authorId:ids[0]}});
+    assert.equal((await fixtures.questionBankItem.findUniqueOrThrow({where:{id:item.id}})).published,false);
     const used = await db.interview.count({where:{userId:ids[0]}});
     for (let i = used; i < 30; i++)
       assert.equal((await call("POST",base,undefined,randomUUID())).status,201);
@@ -240,5 +246,5 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     assert.equal(blocked.status,429);
     assert.equal(blocked.headers.get("Retry-After"),"3600");
     assert.equal((await call("POST",base)).status,200);
-  } finally { await db.user.deleteMany({where:{id:{in:ids}}}); await db.$disconnect(); }
+  } finally { await fixtures.questionBankItem.deleteMany({where:{authorId:{in:ids}}}); await fixtures.user.deleteMany({where:{id:{in:ids}}}); await fixtures.$disconnect(); await db.$disconnect(); }
 });
