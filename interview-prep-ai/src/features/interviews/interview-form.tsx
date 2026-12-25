@@ -26,7 +26,7 @@ export default function InterviewForm({ draft, draftId = "" }: { draft?: Configu
     setMessage("");
     try {
       const response = await fetch(id ? "/api/interviews/"+id : "/api/interviews", {method:id?"PATCH":"POST",
-        headers:{"Content-Type":"application/json","Idempotency-Key":request.current.key},body:payload});
+        headers:{"Content-Type":"application/json","X-Interview-Draft":"true","Idempotency-Key":request.current.key},body:payload});
       const result = await response.json();
       if (!response.ok) { setMessage(result.error ?? "Unable to save your draft."); return; }
       setId(result.id);

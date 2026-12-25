@@ -30,7 +30,7 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
   const key = randomUUID();
   function call(method,body,id,requestKey=key) {
     return interviewRequest(new Request(process.env.APP_ORIGIN+"/api/interviews",{method,
-      headers:{origin:process.env.APP_ORIGIN,"Idempotency-Key":requestKey},body:body && JSON.stringify(body)}),id);
+      headers:{"X-Interview-Draft":"true",origin:process.env.APP_ORIGIN,"Idempotency-Key":requestKey},body:body && JSON.stringify(body)}),id);
   }
   try {
     globalThis.fixtureAccount={status:401};
@@ -69,7 +69,7 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     await db.interview.update({where:{id:draft.id},data:{status:"ABANDONED"}});
     assert.equal((await call("PATCH",base,draft.id)).status,409);
     assert.equal(await ownedDraft(draft.id,ids[0]),null);
-    const {runInterview,worker}=await import("../../src/features/interviews/ai.ts");
+    const {runInterview}=await import("../../src/features/interviews/ai.ts");
     Object.assign(process.env,{AI_FAST_MODEL:randomUUID(),GROQ_API_KEY:"fixture",CRON_SECRET:"fixture",AI_RESERVE:"0"});
     const run=(id,task,extra={})=>runInterview(new Request(process.env.APP_ORIGIN,{method:"POST",headers:{origin:process.env.APP_ORIGIN},body:JSON.stringify({task,...extra})}),id);
     const create=async()=> (await (await call("POST",{...base,format:"Written answers"},undefined,randomUUID())).json()).id;
@@ -83,31 +83,46 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
         Array.from({length:data.count},(_,i)=>({content:"Question "+calls+"-"+i,referenceAnswer:"Answer"}));
       return Response.json({id:"test",model:"fixture",created:1,choices:[{index:0,message:{role:"assistant",content:JSON.stringify({items})},finish_reason:"stop"}],usage:{prompt_tokens:20,completion_tokens:30,total_tokens:50}});
     };
-    const initialUsage=await db.aiUsage.aggregate({_sum:{reserved:true}});
     const id=await create();
     const starts=await Promise.all([run(id,"start"),run(id,"start")]);
     assert.ok(starts.some(r=>r.ok));
     const result=await (await run(id,"start")).json();
-    assert.equal(result.questions.length,5);
-    assert.equal(calls,2);
-    assert.equal((await db.aiUsage.aggregate({_sum:{reserved:true}}))._sum.reserved,100+(initialUsage._sum.reserved??0));
+    assert.equal(result.questions.length,1);
+    assert.equal(result.current.referenceAnswer,undefined);
+    assert.equal((await run(id,"complete")).status,409);
     globalThis.fixtureAccount.user.id=ids[1];
     assert.equal((await run(id,"start")).status,404);
-    const other=await create();
-    assert.equal((await run(other,"start")).status,200);
-    assert.equal(calls,2);
     globalThis.fixtureAccount.user.id=ids[0];
-    const answers=result.questions.map(q=>({id:q.id,content:"Private response"}));
-    const submitted=await (await run(id,"submit",{answers})).json();
-    assert.equal(submitted.progress,1);
+    let current=result.current;
+    for(let position=1;position<=5;position++) {
+      const draft={id:current.id,revision:0,content:"Draft"};
+      assert.equal((await run(id,"draft",draft)).status,200);
+      const resume=await (await call("GET",undefined,id)).json();
+      assert.equal(resume.current.answers[0].content,"Draft");
+      const body={answers:[{...draft,revision:1,content:"Private response"}]};
+      const submissions=await Promise.all([run(id,"submit",body),run(id,"submit",body)]);
+      assert.deepEqual(submissions.map(r=>r.status).sort(),[200,409]);
+      assert.equal((await run(id,"draft",draft)).status,409);
+      if(position<5) current=(await (await run(id,"next")).json()).current;
+    }
+    assert.equal((await run(id,"next")).status,409);
+    assert.equal((await run(id,"complete")).status,200);
+    assert.equal((await run(id,"complete")).status,200);
+    process.env.AI_RPD="1";
+    assert.equal((await (await run(id,"evaluate")).json()).status,"FAILED");
+    process.env.AI_RPD="100";
     partial=false;
-    await db.aiOperation.updateMany({where:{task:"evaluate"},data:{state:"processing",lease:new Date(0)}});
-    await worker(new Request(process.env.APP_ORIGIN,{headers:{authorization:"Bearer fixture"}}));
-    assert.equal((await (await run(id,"submit",{answers})).json()).progress,5);
-    assert.equal(calls,4);
-    assert.equal((await (await run(id,"summary")).json()).score,80);
-    process.env.AI_RPD=String(await db.aiUsage.count());
-    assert.equal((await run(await create(),"start")).status,503);
-    assert.equal(calls,4);
+    assert.equal((await (await run(id,"retry")).json()).score,80);
+    const config={...base,source:"CURATED",mode:"DEBUGGING",format:"Code debugging"};
+    const fresh=()=>interviewRequest(new Request(process.env.APP_ORIGIN,{method:"POST",headers:{origin:process.env.APP_ORIGIN,"Idempotency-Key":randomUUID()},body:JSON.stringify(config)}));
+    assert.equal((await fresh()).status,422);
+    await db.questionBankItem.createMany({data:Array.from({length:5},(_,i)=>({authorId:ids[0],content:"Debug "+i,code:"select 1",referenceAnswer:"Correct",mode:"DEBUGGING",format:"CODE_DEBUGGING",difficulty:"MEDIUM",topic:"SQL",published:true}))});
+    const curated=await (await fresh()).json();
+    assert.equal(curated.status,"CREATED");
+    const started=await (await run(curated.id,"start")).json();
+    assert.equal(started.questions.length,5);
+    assert.equal((await run(curated.id,"skip",{id:started.current.id,revision:0})).status,200);
+    assert.equal((await run(curated.id,"abandon")).status,200);
+    await db.questionBankItem.deleteMany({where:{authorId:ids[0]}});
   } finally { await db.user.deleteMany({where:{id:{in:ids}}}); await db.$disconnect(); }
 });

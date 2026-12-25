@@ -78,21 +78,15 @@ Server reads resolve the Clerk session to the internal user UUID. Scope every fu
 
 After building, run `node --test prisma/tests/clerk.mjs` with TEST_DATABASE_URL set to a migrated disposable loopback database. This test exercises signed HTTP deliveries using a local simulated Clerk API and temporary identities. It does not contact a live Clerk instance.
 
-## Interview draft configuration
+## Shared interview sessions
 
-Open `/interviews/new` to configure an AI-generated or curated technical or debugging session. Save and update the draft on the same page, or reopen a recent draft from the dashboard. Preparation, assessment and timers are reserved for later phases.
+Open `/interviews/new` to configure either interview mode. Save a draft, open it and start the session. The workspace restores saved answers on refresh. Save draft explicitly before leaving a question.
 
-The authenticated API accepts JSON at `POST /api/interviews` and `PATCH /api/interviews/:id`. Both require the application Origin header. Creation also requires a UUID Idempotency-Key. Send source, mode, sessionMode, topic, format, difficulty, questionCount and optional mock duration in minutes. The shared configuration module defines the accepted values. GET returns the owned configuration. Replays return 200, new drafts return 201, unavailable sessions return 404, invalid configurations return 422 and conflicting writes return 409.
+Authenticated JSON writes require the application Origin. POST /api/interviews accepts the configuration and a UUID Idempotency-Key, returning a prepared session (201, or 200 on replay). The configuration editor sends X-Interview-Draft: true to defer preparation. PATCH /api/interviews/:id edits an owned draft. A curated shortage returns 422. Retry a generation failure with the same creation key.
 
-The two forward migrations extend the existing private schema. Rehearse on a disposable database and approve the hosted migration separately before deploying this version. Run `node --test prisma/tests/interviews.mjs` with TEST_DATABASE_URL pointing to a migrated disposable loopback database.
+GET /api/interviews lists the latest 50 owned sessions. GET /api/interviews/:id returns configuration, progress, current question and saved answers. Completed sessions include feedback and scores. POST /api/interviews/:id/run takes a task field. Use start, next, complete, abandon, evaluate or retry without additional fields. For draft send id, revision and content; for skip send id and revision; for submit send an answers array of those answer objects. A new answer starts at revision zero. Conflicting writes return 409. For an adaptive follow-up send follow with the preceding question id.
 
-## Interview execution
-
-Save a draft, open the saved interview and start it. The owner-only run endpoint
-accepts start, submit, follow, retry and summary actions. Submit an array of
-{id, content} answers. The summary action finishes a fully evaluated session.
-Curated sessions require enough compatible published bank items. MCQ options
-are four distinct strings and the correct answer is the exact option text.
+Both modes use CREATED, IN_PROGRESS, SUBMITTED, EVALUATING and COMPLETED. An unfinished session can be abandoned. Failed evaluation can be retried. Curated preparation snapshots the full set. AI preparation snapshots one question and generates later positions on demand.
 
 Apply the additive AI migration after reviewing it. Configure the four secrets
 and model settings in .env.example. Set the budgets to account-specific values.

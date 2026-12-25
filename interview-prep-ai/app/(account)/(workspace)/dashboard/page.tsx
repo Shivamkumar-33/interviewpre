@@ -46,7 +46,7 @@ export default async function Dashboard() {
             <ul className="divide-y divide-border">
               {overview.recent.map(session => <li key={session.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div className="min-w-0"><p className="break-words text-label-lg">{session.title ?? session.jobRole}</p><p className="text-xs text-on-surface-secondary">{dateFormat.format(session.createdAt)}</p>
-                  {["IN_PROGRESS","COMPLETED"].includes(session.status) && <Link className="underline" href={"/interviews/"+session.id}>Open interview</Link>}
+                  {["CREATED","IN_PROGRESS","SUBMITTED","EVALUATING","FAILED","COMPLETED"].includes(session.status) && <Link className="underline" href={"/interviews/"+session.id}>Open interview</Link>}
                   {session.status === "DRAFT" && <Link className="mt-1 inline-block text-sm underline" href={`/interviews/new?draft=${session.id}`}>Edit draft</Link>}
                 </div>
                 <div className="text-right text-body-md"><p className="capitalize">{session.status.toLowerCase().replaceAll("_", " ")}</p><p className="font-mono text-xs text-on-surface-secondary">{session.finalScore === null ? "—" : `${session.finalScore}%`}</p></div>

@@ -1,4 +1,5 @@
 import "server-only";
+import { prepare, view } from "./ai";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { applicationUser } from "@/src/lib/auth";
@@ -36,8 +37,9 @@ export async function interviewRequest(req: Request, id?: string) {
     const where = {id,userId};
     const missing = () => error(404,"Session unavailable.");
     if (req.method === "GET") {
-      const session = await db.interview.findFirst({where,select});
-      return session ? Response.json(session) : missing();
+      if (!id) return Response.json(await db.interview.findMany({where,select,orderBy:{createdAt:"desc"},take:50}));
+      const session = await db.interview.findFirst({where});
+      return session ? view(session) : missing();
     }
     if (!process.env.APP_ORIGIN || req.headers.get("origin") !== new URL(process.env.APP_ORIGIN).origin) return error(403,"Invalid request origin.");
     let body: unknown;
@@ -53,16 +55,24 @@ export async function interviewRequest(req: Request, id?: string) {
     const requestKey = req.headers.get("Idempotency-Key");
     if (!requestKey || !z.uuid().safeParse(requestKey).success) return error(400,"A UUID Idempotency-Key is required.");
     const fingerprint = createHash("sha256").update(JSON.stringify(data)).digest("hex");
+    let created=true;
+    let session;
     try {
-      const session = await db.interview.create({data:{...data,userId,requestKey,fingerprint,status:"DRAFT",technicalSkills:[]},select});
-      return Response.json(session,{status:201});
+      session = await db.interview.create({data:{...data,userId,requestKey,fingerprint,status:"DRAFT",technicalSkills:[]}});
     } catch (cause) {
       if (!(cause instanceof Prisma.PrismaClientKnownRequestError && cause.code === "P2002")) throw cause;
-      const existing = await db.interview.findUnique({where:{userId_requestKey:{userId,requestKey}},select:{...select,fingerprint:true}});
-      if (!existing || existing.fingerprint !== fingerprint) return error(409,"This submission key was used with another configuration.");
-      const {fingerprint: stored, ...session} = existing;
-      void stored;
-      return Response.json(session);
+      created=false;
+      session=await db.interview.findUniqueOrThrow({where:{userId_requestKey:{userId,requestKey}}});
+      if (session.fingerprint !== fingerprint) return error(409,"This submission key was used with another configuration.");
     }
+    if (session.status==="DRAFT" && req.headers.get("X-Interview-Draft")!=="true") {
+      try { await prepare(session); }
+      catch (cause) {
+        if (cause instanceof Error && cause.message==="Insufficient curated questions.") return error(422,cause.message);
+        const current=await db.interview.findFirstOrThrow({where:{id:session.id,userId}});
+        if (current.status==="DRAFT") return error(503,"Question generation unavailable. Retry with the same key.");
+      }
+    }
+    return Response.json(await db.interview.findFirstOrThrow({where:{id:session.id,userId},select}),{status:created?201:200});
   } catch { return error(503,"Interview configuration is temporarily unavailable. Retry your request."); }
 }

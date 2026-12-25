@@ -3,15 +3,17 @@ import {useEffect,useState} from "react";
 import {Button} from "@/components/ui/button";
 
 type Result={
-  questions:{id:string;content:string;code:string|null;options:string[]|null;kind:string;
-    answers:{content:string;evaluation:{overallScore:number;improvementSuggestions:string[];missingConcepts:string[]}|null}[]}[];
-  score:number|null;state:string;completed:boolean;deadline:string|null;
+  status:string;questionCount:number;progress:number;
+  questions:{id:string;position:number;format:string;referenceAnswer?:string;content:string;code:string|null;options:string[]|null;kind:string;
+    answers:{revision:number;status:string;content:string;evaluation:{overallScore:number;improvementSuggestions:string[];missingConcepts:string[]}|null}[]}[];
+  score:number|null;completed:boolean;deadline:string|null;
 };
 export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
   const [result,setResult]=useState<Result>();
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [answers,setAnswers]=useState<Record<string,string>>({});
+  const [confirming,setConfirming]=useState(false);
   const url="/api/interviews/"+id+"/run";
   useEffect(()=>{
     const controller=new AbortController();
@@ -26,7 +28,10 @@ export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
       const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({task,...extra})});
       const data=await response.json();
       if (!response.ok) setError(data.error??"Unable to continue. Refresh and retry.");
-      else setResult(data);
+      else {
+        setResult(data);
+        setConfirming(false);
+      }
     } catch {setError("Connection interrupted. Refresh to check saved answers.");}
     finally {setBusy(false);}
   }
@@ -40,31 +45,64 @@ export default function Practice({id,voice=false}:{id:string;voice?:boolean}) {
     recognition.onerror=()=>setError("Unable to transcribe. Type your answer instead.");
     recognition.start();
   }
+  const current=result?.questions.find(q=>!q.answers.length || q.answers[0].status==="DRAFT");
+  const active=result?.status==="IN_PROGRESS";
+  const [expired,setExpired]=useState(false);
+  useEffect(()=>{
+    if (!result?.deadline) return;
+    const timer=setTimeout(()=>setExpired(true),Math.max(0,Date.parse(result.deadline)-Date.now()));
+    return ()=>clearTimeout(timer);
+  },[result?.deadline]);
+  const value=current ? answers[current.id]??current.answers[0]?.content??"" : "";
+  const entry={id:current?.id,revision:current?.answers[0]?.revision??0};
   return <section className="space-y-5">
-    <p role="status">{busy?"Working...":error}</p>
-    {result?.deadline && <p>Deadline {new Date(result.deadline).toLocaleString()}</p>}
-    {result?.questions.map((q,index)=>{
-      const answer=q.answers[0];
-      return <article key={q.id} className="space-y-3 rounded border border-border p-4">
-        <h2 className="text-title-md">{index+1}. {q.content}</h2>
-        {q.code && <pre className="overflow-auto">{q.code}</pre>}
-        {answer ? <><p className="whitespace-pre-wrap">{answer.content}</p>
-          {answer.evaluation?<p>{answer.evaluation.overallScore}% - {answer.evaluation.improvementSuggestions.join(" ")} {answer.evaluation.missingConcepts.join(", ")}</p>:<p>Evaluation pending</p>}
-          {!result.completed && q.kind==="PRIMARY" && <Button disabled={busy} onClick={()=>send("follow",{id:q.id})}>Follow-up</Button>}
-        </>:<fieldset disabled={busy}>
-          {q.options?.length ? q.options.map(option=><label key={option} className="block"><input type="radio" name={q.id} checked={answers[q.id]===option} onChange={()=>setAnswers(a=>({...a,[q.id]:option}))}/> {option}</label>):
-            <textarea className="w-full rounded border border-border bg-surface p-3" aria-label={"Answer "+(index+1)} maxLength={2000} value={answers[q.id]??""} onChange={e=>setAnswers(a=>({...a,[q.id]:e.target.value}))}/>}
-          {voice && !q.options?.length && <Button onClick={()=>dictate(q.id)}>Dictate</Button>}
-        </fieldset>}
-      </article>;
-    })}
-    {result && !result.completed && <div className="flex flex-wrap gap-3">
-      {!result.questions.length ? <Button disabled={busy} onClick={()=>send("start")}>Start interview</Button>:<>
-        <Button disabled={busy || !result.questions.some(q=>!q.answers.length && answers[q.id]?.trim())} onClick={()=>send("submit",{answers:result.questions.filter(q=>!q.answers.length && answers[q.id]?.trim()).map(q=>({id:q.id,content:answers[q.id]}))})}>Submit answers</Button>
-        {result.questions.some(q=>q.answers.length && !q.answers[0].evaluation) && <Button disabled={busy} onClick={()=>send("retry")}>Retry evaluation</Button>}
-        {result.questions.every(q=>q.answers[0]?.evaluation) && <Button disabled={busy} onClick={()=>send("summary")}>Finish interview</Button>}
-      </>}
+    <p role="status">{busy?"Saving?":error}</p>
+    {error && <Button onClick={()=>location.reload()}>Reload saved session</Button>}
+    {result && <div className="space-y-2">
+      <p>{result.progress} of {result.questionCount} questions answered or skipped</p>
+      <progress className="w-full" aria-label="Interview progress" value={result.progress} max={result.questionCount}/>
+      {result.deadline && <p>Deadline {new Date(result.deadline).toLocaleString()}</p>}
     </div>}
-    {result?.score!=null && <p>Average score {result.score}%</p>}
+    {active && current && !expired && <article className="space-y-3 rounded border border-border p-4">
+      <h2 className="text-title-md">{current.position}. {current.content}</h2>
+      {current.code && <pre className="overflow-auto">{current.code}</pre>}
+      <fieldset disabled={busy} className="space-y-3">
+        {current.options?.length ? current.options.map(option=><label key={option} className="block">
+          <input type="radio" name={current.id} checked={value===option} onChange={()=>setAnswers({...answers,[current.id]:option})}/> {option}
+        </label>):<textarea className={"w-full rounded border border-border bg-surface p-3 "+(current.code?"font-mono":"")}
+          aria-label="Answer" maxLength={2000} value={value} onChange={e=>setAnswers({...answers,[current.id]:e.target.value})}/>}
+        {voice && current.format==="DESCRIPTIVE" && <Button onClick={()=>dictate(current.id)}>Dictate</Button>}
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={!value.trim()} onClick={()=>send("submit",{answers:[{...entry,content:value}]})}>Submit answer</Button>
+          <Button onClick={()=>send("draft",{...entry,content:value})}>Save draft</Button>
+          <Button onClick={()=>send("skip",entry)}>Skip</Button>
+        </div>
+      </fieldset>
+    </article>}
+    {result && <fieldset disabled={busy} className="flex flex-wrap gap-3">
+      {["DRAFT","CREATED"].includes(result.status) && <Button onClick={()=>send("start")}>Start interview</Button>}
+      {active && !current && !expired && result.progress<result.questionCount && <>
+        <Button onClick={()=>send("next")}>Next question</Button>
+        {result.questions.at(-1)?.answers[0]?.status==="SUBMITTED" && <Button onClick={()=>send("follow",{id:result.questions.at(-1)?.id})}>Follow-up</Button>}
+      </>}
+      {active && (expired || result.progress===result.questionCount) && (confirming?
+        <><p>Submit this interview? Answers will be locked.</p><Button onClick={()=>send("complete")}>Confirm submission</Button>
+        <Button onClick={()=>setConfirming(false)}>Cancel</Button></>:<Button onClick={()=>setConfirming(true)}>Finish interview</Button>)}
+      {["DRAFT","CREATED","IN_PROGRESS"].includes(result.status) && <Button onClick={()=>{if(confirm("Abandon this interview?")) void send("abandon")}}>Abandon</Button>}
+      {["SUBMITTED","EVALUATING","FAILED"].includes(result.status) && <Button onClick={()=>send(result.status==="FAILED"?"retry":"evaluate")}>
+        {result.status==="FAILED"?"Retry evaluation":result.status==="EVALUATING"?"Continue evaluation":"Evaluate answers"}
+      </Button>}
+      {result.status==="ABANDONED" && <p>Interview abandoned</p>}
+    </fieldset>}
+    {result?.completed && <>
+      <h2>Results {result.score!==null && <span>{result.score}%</span>}</h2>
+      {result.questions.map(q=><article key={q.id} className="space-y-2 rounded border border-border p-4">
+        <h3>{q.position}. {q.content}</h3>
+        {q.code && <pre className="overflow-auto">{q.code}</pre>}
+        <p className="whitespace-pre-wrap">{q.answers[0]?.content || "Skipped"}</p>
+        {q.answers[0]?.evaluation && <p>{q.answers[0].evaluation.overallScore}% ? {q.answers[0].evaluation.improvementSuggestions.join(" ")} {q.answers[0].evaluation.missingConcepts.join(", ")}</p>}
+        <p>Reference answer {q.referenceAnswer}</p>
+      </article>)}
+    </>}
   </section>;
 }

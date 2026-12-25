@@ -110,15 +110,15 @@ async function generate(session:Interview, format:QuestionFormat, count:number, 
   }
 }
 
-async function start(session:Interview) {
+export async function prepare(session:Interview) {
   const {id,userId,source,topic,mode,difficulty,formats,questionCount}=session;
   if (!topic || !mode || !source || !formats.length || questionCount>limit("QUESTIONS",20)) throw new Unavailable();
   if (source==="AI_GENERATED" && await db.interview.count({where:{userId,source,startedAt:{gte:new Date(new Date().toISOString().slice(0,10))}}})>=limit("INTERVIEWS",5)) throw new Unavailable();
   const previous=await db.question.findMany({where:{interview:{userId}},orderBy:{createdAt:"desc"},take:100,select:{content:true}});
   const seen=new Set(previous.map(q=>normalized(q.content)));
   const questions:Prisma.QuestionCreateManyInput[]=[];
-  for (const format of formats) {
-    const count=Array.from({length:questionCount},(_,i)=>formats[i%formats.length]).filter(f=>f===format).length;
+  for (const format of source==="AI_GENERATED"?formats.slice(0,1):formats) {
+    const count=source==="AI_GENERATED"?1:Array.from({length:questionCount},(_,i)=>formats[i%formats.length]).filter(f=>f===format).length;
     const items=source==="AI_GENERATED" ? await generate(session,format,count,seen) :
       (await db.questionBankItem.findMany({where:{published:true,topic,mode,difficulty,format},take:200}))
         .flatMap(q=>{
@@ -127,53 +127,96 @@ async function start(session:Interview) {
           seen.add(normalized(item.content));
           return [{...item,bankId:q.id}];
         }).slice(0,count);
-    if (items.length!==count) throw new Unavailable();
-    for (const item of items) questions.push({...item,interviewId:id,position:questions.length+1,topic,difficulty,format,source});
+    if (items.length!==count) throw new Error("Insufficient curated questions.");
+    for (const item of items) questions.push({...item,interviewId:id,position:formats.indexOf(format)+1+questions.filter(q=>q.format===format).length*formats.length,topic,difficulty,format,source});
   }
   await db.$transaction(async tx=>{
     await lock(tx,userId);
     const now=new Date();
     if (source==="AI_GENERATED" && await tx.interview.count({where:{userId,source,startedAt:{gte:new Date(now.toISOString().slice(0,10))}}})>=limit("INTERVIEWS",5)) throw new Unavailable();
-    const updated=await tx.interview.updateMany({where:{id,userId,status:"DRAFT",updatedAt:session.updatedAt},
-      data:{status:"IN_PROGRESS",startedAt:now,deadline:session.duration?later(session.duration*60000):null}});
+    const updated=await tx.interview.updateMany({where:{id,userId,status:"DRAFT",updatedAt:session.updatedAt,formats:{equals:formats},source,topic,mode,difficulty,questionCount},
+      data:{status:"CREATED"}});
     if (!updated.count) throw new Unavailable();
     await tx.question.createMany({data:questions});
   });
 }
-const submission=z.strictObject({id:z.uuid(),content:z.string().trim().min(1).max(2000)});
+const submission=z.strictObject({id:z.uuid(),content:z.string().trim().min(1).max(2000),revision:z.number().int().nonnegative().default(0)});
+const draft=z.strictObject({task:z.literal("draft"),id:z.uuid(),content:z.string().max(2000),revision:z.number().int().nonnegative()});
+class Conflict extends Error {}
 const action=z.discriminatedUnion("task",[
+  draft,
+  z.strictObject({task:z.literal("next")}),
+  z.strictObject({task:z.literal("skip"),id:z.uuid(),revision:z.number().int().nonnegative()}),
+  z.strictObject({task:z.literal("abandon")}),
+  z.strictObject({task:z.literal("complete")}),
+  z.strictObject({task:z.literal("evaluate")}),
   z.strictObject({task:z.literal("start")}),
   z.strictObject({task:z.literal("submit"),answers:z.array(submission).min(1).max(20)}),
   z.strictObject({task:z.literal("follow"),id:z.uuid()}),
   z.strictObject({task:z.literal("summary")}),
   z.strictObject({task:z.literal("retry")})
 ]);
-type Submission=z.infer<typeof submission>;
+
 function evaluation(answerId:string, score:number, model:string, feedback:string, missing:string[], sampleAnswer:string) {
   return {answerId,accuracyScore:score,clarityScore:score,completenessScore:score,relevanceScore:score,
     overallScore:score,aiModel:model,promptVersion:version,strengths:[],improvementSuggestions:[feedback],missingConcepts:missing,sampleAnswer};
 }
-async function submit(session:Interview, answers:Submission[]) {
+async function write(session:Interview, data:z.infer<typeof action>) {
   await db.$transaction(async tx=>{
     await lock(tx,session.id);
     const current=await tx.interview.findFirstOrThrow({where:{id:session.id,userId:session.userId}});
-    if (current.status!=="IN_PROGRESS" || current.deadline && current.deadline<new Date()) throw new Unavailable();
-    for (const {id,content} of answers) {
-      const q=await tx.question.findFirst({where:{id,interviewId:session.id}});
-      if (!q || q.format==="MCQ" && (!Array.isArray(q.options)||!q.options.includes(content))) throw new Unavailable();
-      const answer=await tx.answer.upsert({where:{questionId_attempt:{questionId:id,attempt:1}},update:{},
-        create:{questionId:id,content,status:"SUBMITTED",submittedAt:new Date()}});
-      if (answer.content!==content) throw new Unavailable();
-      if (["MCQ","OUTPUT_PREDICTION"].includes(q.format??"") && typeof q.correctAnswer==="string") {
+    const {id,status,deadline}=current;
+    if (data.task==="start") {
+      if (status==="IN_PROGRESS") return;
+      if (status!=="CREATED") throw new Conflict();
+      const startedAt=new Date();
+      await tx.interview.update({where:{id},data:{status:"IN_PROGRESS",startedAt,
+        deadline:current.duration?later(current.duration*60000):null}});
+      return;
+    }
+    if (data.task==="abandon") {
+      if (!["DRAFT","CREATED","IN_PROGRESS"].includes(status)) throw new Conflict();
+      await tx.interview.update({where:{id},data:{status:"ABANDONED"}});
+      return;
+    }
+    if (data.task==="complete" || data.task==="summary") {
+      if (["SUBMITTED","EVALUATING","FAILED","COMPLETED"].includes(status)) return;
+      if (status!=="IN_PROGRESS") throw new Conflict();
+      const questions=await tx.question.findMany({where:{interviewId:id},include:{answers:{where:{attempt:1}}}});
+      if (questions.length!==current.questionCount && (!deadline || deadline>new Date())) throw new Conflict();
+      for (const q of questions) {
+        const answer=q.answers[0];
+        if (answer && answer.status!=="DRAFT") continue;
+        if (!deadline || deadline>new Date()) throw new Conflict();
+        await tx.answer.upsert({where:{questionId_attempt:{questionId:q.id,attempt:1}},
+          create:{questionId:q.id,status:"SKIPPED"},update:{status:"SKIPPED",revision:{increment:1}}});
+      }
+      await tx.interview.update({where:{id},data:{status:"SUBMITTED"}});
+      const key=hash(["evaluate",id]);
+      const job={state:"pending",lease:new Date(),attempt:0};
+      await tx.aiOperation.upsert({where:{key},create:{key,task:"evaluate",interviewId:id,...job},update:job});
+      return;
+    }
+    if (data.task!=="submit" && data.task!=="skip" && data.task!=="draft") throw new Conflict();
+    if (status!=="IN_PROGRESS" || deadline && deadline<=new Date()) throw new Conflict();
+    const entries=data.task==="submit"?data.answers:[data];
+    for (const entry of entries) {
+      const q=await tx.question.findFirst({where:{interviewId:id,answers:{none:{attempt:1,status:{in:["SUBMITTED","SKIPPED"]}}}},orderBy:{position:"asc"}});
+      if (!q || q.id!==entry.id) throw new Conflict();
+      const content="content" in entry?entry.content:"";
+      if (q.format==="MCQ" && content && (!Array.isArray(q.options)||!q.options.includes(content))) throw new Conflict();
+      const where={questionId_attempt:{questionId:q.id,attempt:1}};
+      const previous=await tx.answer.findUnique({where});
+      if ((previous?.revision??0)!==entry.revision) throw new Conflict();
+      const values={content,status:data.task==="draft"?"DRAFT":data.task==="skip"?"SKIPPED":"SUBMITTED",
+        revision:entry.revision+1,submittedAt:data.task==="submit"?new Date():null} as const;
+      const answer=await tx.answer.upsert({where,create:{questionId:q.id,...values},update:values});
+      if (data.task==="submit" && ["MCQ","OUTPUT_PREDICTION"].includes(q.format??"") && typeof q.correctAnswer==="string") {
         const correct=q.correctAnswer===content;
-        await tx.evaluation.upsert({where:{answerId:answer.id},update:{},create:evaluation(answer.id,correct?100:0,
-          "local",correct?"Correct":"Review the expected answer.",[],q.referenceAnswer??q.correctAnswer)});
+        await tx.evaluation.create({data:evaluation(answer.id,correct?100:0,"local",
+          correct?"Correct":"Review the expected answer.",[],q.referenceAnswer??q.correctAnswer)});
       }
     }
-    const key=hash(["evaluate",session.id]);
-    const data={state:"pending",lease:new Date(),attempt:0};
-    const existing=await tx.aiOperation.findUnique({where:{key}});
-    if (existing?.state!=="processing") await tx.aiOperation.upsert({where:{key},create:{key,task:"evaluate",interviewId:session.id,...data},update:data});
   });
 }
 
@@ -214,11 +257,15 @@ async function processEvaluation(session:Interview, retry=false) {
     const job=await tx.aiOperation.findUnique({where:{key}});
     if (!job || job.state==="completed" || job.state==="processing" && job.lease>new Date()) return;
     if (job.state==="failed" && !retry || job.lease>new Date() && !retry) return;
-    const attempt=retry?1:job.attempt+1;
+    const current=await tx.interview.findUniqueOrThrow({where:{id:session.id}});
+    if (!["SUBMITTED","EVALUATING","FAILED"].includes(current.status)) return;
+    const attempt=retry && job.state==="failed"?1:job.attempt+1;
     if (attempt>3) {
+      await tx.interview.update({where:{id:session.id},data:{status:"FAILED"}});
       await tx.aiOperation.update({where:{key},data:{state:"failed"}});
       return;
     }
+    await tx.interview.update({where:{id:session.id},data:{status:"EVALUATING"}});
     return tx.aiOperation.update({where:{key},data:{state:"processing",attempt,lease:later(60000)}});
   });
   if (!claim) return;
@@ -229,36 +276,60 @@ async function processEvaluation(session:Interview, retry=false) {
   await db.$transaction(async tx=>{
     await lock(tx,session.id);
     const remaining=await tx.answer.count({where:{question:{interviewId:session.id},status:"SUBMITTED",evaluation:null}});
-    await tx.aiOperation.updateMany({where:{key,attempt:claim.attempt,state:"processing"},data:{
-      state:!remaining?"completed":failed && (permanent || claim.attempt>=3)?"failed":"pending",
+    const state=!remaining?"completed":failed && (permanent || claim.attempt>=3)?"failed":"pending";
+    const updated=await tx.aiOperation.updateMany({where:{key,attempt:claim.attempt,lease:claim.lease,state:"processing"},data:{
+      state,
       lease:later(failed?1000*2**claim.attempt:0),attempt:failed?claim.attempt:0}});
+    if (!updated.count) return;
+    if (state==="failed") await tx.interview.update({where:{id:session.id},data:{status:"FAILED"}});
+    if (state==="completed") {
+      const scores=await tx.evaluation.aggregate({where:{answer:{question:{interviewId:session.id}}},_avg:{overallScore:true}});
+      const average=scores._avg.overallScore;
+      await tx.interview.update({where:{id:session.id},data:{status:"COMPLETED",completedAt:new Date(),finalScore:average===null?null:Math.round(average)}});
+    }
   });
 }
 
-async function follow(session:Interview,id:string) {
-  const parent=await db.question.findFirst({where:{id,interviewId:session.id,kind:"PRIMARY"},include:{answers:{where:{status:"SUBMITTED"}},followUps:true}});
-  if (session.deadline && session.deadline<new Date()) throw new Unavailable();
-  if (!parent?.answers.length || parent.followUps.length || session.source!=="AI_GENERATED") throw new Unavailable();
-  const count=await db.question.count({where:{interviewId:session.id,kind:"FOLLOW_UP"}});
-  if (count>=limit("FOLLOW_UPS",2)) throw new Unavailable();
-  const items=await call(session.userId,"follow",fast(),JSON.stringify({instruction:"Ask one descriptive follow-up. Return content and referenceAnswer.",question:parent.content,answer:parent.answers[0].content}),1);
-  const item=validQuestion(items[0],"DESCRIPTIVE");
-  if (!item) throw new Unavailable();
-  await db.question.create({data:{...item,interviewId:session.id,position:session.questionCount+count+1,
-    topic:parent.topic,difficulty:parent.difficulty,source:"AI_GENERATED",kind:"FOLLOW_UP",format:"DESCRIPTIVE",parentQuestionId:id,parentPosition:parent.position}});
+async function nextQuestion(session:Interview, followId?:string) {
+  const {id,topic,difficulty,formats,questionCount}=session;
+  if (session.deadline && session.deadline<=new Date()) throw new Conflict();
+  if (session.source!=="AI_GENERATED" || session.status!=="IN_PROGRESS" || !topic) throw new Conflict();
+  const questions=await db.question.findMany({where:{interviewId:id},orderBy:{position:"asc"},include:{answers:{where:{attempt:1}}}});
+  const position=questions.length+1;
+  const last=questions.at(-1);
+  if (position>questionCount || !last || !last.answers.length || last.answers[0].status==="DRAFT") throw new Conflict();
+  if (followId && (last.id!==followId || last.answers[0].status!=="SUBMITTED" ||
+    questions.filter(q=>q.kind==="FOLLOW_UP").length>=limit("FOLLOW_UPS",2))) throw new Conflict();
+  const format=formats[(position-1)%formats.length];
+  const prompt=JSON.stringify({topic,difficulty,mode:session.mode,format,count:1,
+    previous:last.content,answer:last.answers[0].content,avoid:questions.map(q=>q.content.slice(0,80)),
+    instruction:"Adapt to the previous answer. Return one distinct "+(followId?"follow-up":"question")+" with content, referenceAnswer, code for debugging, 4 options for MCQ, correctAnswer for MCQ or output prediction."});
+  const values=await call(session.userId,followId?"follow":"generate",fast(),prompt,1);
+  const item=validQuestion(values[0],format);
+  if (!item || questions.some(q=>normalized(q.content)===normalized(item.content))) throw new Unavailable();
+  await db.$transaction(async tx=>{
+    await lock(tx,id);
+    const current=await tx.interview.findFirst({where:{id,userId:session.userId,status:"IN_PROGRESS"}});
+    if (!current || current.deadline && current.deadline<=new Date() || await tx.question.count({where:{interviewId:id}})!==position-1) throw new Conflict();
+    await tx.question.create({data:{...item,interviewId:id,position,topic,difficulty,format,source:"AI_GENERATED",
+      ...(followId?{kind:"FOLLOW_UP",parentQuestionId:last.id,parentPosition:last.position}:{})}});
+  });
 }
 
-async function view(session:Interview, finish=false) {
+export async function view(session:Interview) {
+  const completed=session.status==="COMPLETED";
   const questions=await db.question.findMany({where:{interviewId:session.id},orderBy:{position:"asc"},
-    select:{id:true,content:true,format:true,code:true,options:true,kind:true,answers:{select:{content:true,evaluation:{select:{overallScore:true,improvementSuggestions:true,missingConcepts:true}}}}}});
-  const scores=questions.flatMap(q=>q.answers.flatMap(a=>a.evaluation?[a.evaluation.overallScore]:[]));
-  const score=scores.length?Math.round(scores.reduce((a,b)=>a+b,0)/scores.length):null;
-  if (finish && score!==null && scores.length===questions.length) {
-    await db.interview.updateMany({where:{id:session.id,status:"IN_PROGRESS"},data:{status:"COMPLETED",completedAt:new Date(),finalScore:score}});
-  }
-  const job=await db.aiOperation.findUnique({where:{key:hash(["evaluate",session.id])}});
-  return Response.json({questions,score,progress:scores.length,state:job?.state,deadline:session.deadline,
-    completed:session.status==="COMPLETED" || finish && scores.length===questions.length && scores.length>0});
+    select:{id:true,position:true,content:true,format:true,code:true,options:true,kind:true,
+      referenceAnswer:completed,correctAnswer:completed,
+      answers:{where:{attempt:1},select:{status:true,revision:true,content:true,
+        evaluation:completed?{select:{overallScore:true,improvementSuggestions:true,missingConcepts:true}}:false}}}});
+  const current=questions.find(q=>!q.answers.length || q.answers[0].status==="DRAFT");
+  const progress=questions.filter(q=>q.answers.length && q.answers[0].status!=="DRAFT").length;
+  return Response.json({id:session.id,status:session.status,questionCount:session.questionCount,
+    title:session.title,source:session.source,mode:session.mode,sessionMode:session.sessionMode,topic:session.topic,
+    formats:session.formats,answerModes:session.answerModes,difficulty:session.difficulty,duration:session.duration,
+    startedAt:session.startedAt,completedAt:session.completedAt,
+    current:session.status==="IN_PROGRESS"?current??null:null,questions,score:session.finalScore,progress,completed,deadline:session.deadline});
 }
 
 export async function runInterview(req:Request,id:string) {
@@ -266,43 +337,36 @@ export async function runInterview(req:Request,id:string) {
     const account=await applicationUser();
     if (account.status!==200) return new Response(null,{status:account.status});
     if (!z.uuid().safeParse(id).success) return new Response(null,{status:400});
-    const session=await db.interview.findFirst({where:{id,userId:account.user.id}});
+    const where={id,userId:account.user.id};
+    const session=await db.interview.findFirst({where});
     if (!session) return new Response(null,{status:404});
     if (req.method==="GET") return await view(session);
     if (!process.env.APP_ORIGIN || req.headers.get("origin")!==new URL(process.env.APP_ORIGIN).origin) return new Response(null,{status:403});
     const parsed=action.safeParse(await req.json().catch(()=>null));
     if (!parsed.success) return new Response(null,{status:422});
     const data=parsed.data;
-    if (data.task==="start" && session.status!=="DRAFT") return await view(session);
-    if (data.task!=="start" && session.status!=="IN_PROGRESS") return new Response(null,{status:409});
-    if (data.task==="submit") await submit(session,data.answers);
-    if (data.task==="submit" || data.task==="retry") await processEvaluation(session,data.task==="retry");
-    if (data.task==="start" || data.task==="follow" || data.task==="summary") {
-      const key=hash(["session",id]);
-      const claim=await db.$transaction(async tx=>{
-        await lock(tx,id);
-        const op=await tx.aiOperation.findUnique({where:{key}});
-        if (op?.state==="processing" && op.lease>new Date()) throw new Unavailable();
-        const state={state:"processing",lease:later(180000),task:data.task};
-        return tx.aiOperation.upsert({where:{key},create:{key,interviewId:id,...state},update:{...state,attempt:{increment:1}}});
-      });
-      try {
-        if (data.task==="start") await start(session);
-        if (data.task==="follow") await follow(session,data.id);
-        return await view(session,data.task==="summary");
-      } finally {
-        await db.aiOperation.updateMany({where:{key,attempt:claim.attempt},data:{state:"completed"}});
-      }
+    if (data.task==="start" && session.status==="DRAFT") await prepare(session);
+    if (data.task==="follow" || data.task==="next") await nextQuestion(session,data.task==="follow"?data.id:undefined);
+    else if (data.task==="retry" || data.task==="evaluate") {
+      if (!["SUBMITTED","EVALUATING","FAILED","COMPLETED"].includes(session.status)) throw new Conflict();
+      await processEvaluation(session,data.task==="retry");
+    } else {
+      await write(session,data);
+      if (data.task==="summary") await processEvaluation(session);
     }
-    return await view(session);
-  } catch { return Response.json({error:unavailable},{status:503}); }
+    return await view(await db.interview.findFirstOrThrow({where}));
+  } catch(error) {
+    if (error instanceof Conflict) return Response.json({error:"Session changed. Reload to continue."},{status:409});
+    if (error instanceof Error && error.message==="Insufficient curated questions.") return Response.json({error:error.message},{status:422});
+    return Response.json({error:unavailable},{status:503});
+  }
 }
 
 export async function worker(req:Request) {
   const secret=process.env.CRON_SECRET;
   if (!secret || req.headers.get("authorization")!=="Bearer "+secret) return new Response(null,{status:401});
   const job=await db.aiOperation.findFirst({where:{task:"evaluate",state:{in:["pending","processing"]},lease:{lte:new Date()},
-    interview:{status:"IN_PROGRESS",user:{deletedAt:null}}},include:{interview:true},orderBy:{lease:"asc"}});
+    interview:{status:{in:["SUBMITTED","EVALUATING"]},user:{deletedAt:null}}},include:{interview:true},orderBy:{lease:"asc"}});
   if (job) await processEvaluation(job.interview);
   return Response.json({processed:!!job});
 }
