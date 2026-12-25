@@ -1,4 +1,5 @@
 import "server-only";
+import { readBody, RequestBodyError } from "@/src/lib/request-body";
 import {createHash} from "node:crypto";
 import {db} from "@/src/lib/db";
 import {applicationUser} from "@/src/lib/auth";
@@ -379,7 +380,8 @@ export async function view(session:Interview) {
     title:session.title,source:session.source,mode:session.mode,sessionMode:session.sessionMode,topic:session.topic,
     formats:session.formats,answerModes:session.answerModes,difficulty:session.difficulty,duration:session.duration,
     startedAt:session.startedAt,completedAt:session.completedAt,
-    current:session.status==="IN_PROGRESS"?current??null:null,questions,score:session.finalScore,progress,completed,deadline:session.deadline});
+    current:session.status==="IN_PROGRESS"?current??null:null,questions,score:session.finalScore,progress,completed,deadline:session.deadline},
+    { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function runInterview(req:Request,id:string) {
@@ -392,7 +394,13 @@ export async function runInterview(req:Request,id:string) {
     if (!session) return new Response(null,{status:404});
     if (req.method==="GET") return await view(session);
     if (!process.env.APP_ORIGIN || req.headers.get("origin")!==new URL(process.env.APP_ORIGIN).origin) return new Response(null,{status:403});
-    const parsed=action.safeParse(await req.json().catch(()=>null));
+    let body: unknown;
+    try {
+      body = JSON.parse(await readBody(req));
+    } catch (error) {
+      return new Response(null,{status:error instanceof RequestBodyError && error.status === 413 ? 413 : 422});
+    }
+    const parsed=action.safeParse(body);
     if (!parsed.success) return new Response(null,{status:422});
     const data=parsed.data;
     if (data.task==="start" && session.status==="DRAFT") await prepare(session);
@@ -408,6 +416,7 @@ export async function runInterview(req:Request,id:string) {
   } catch(error) {
     if (error instanceof Conflict) return Response.json({error:"Session changed. Reload to continue."},{status:409});
     if (error instanceof Error && error.message==="Insufficient curated questions.") return Response.json({error:error.message},{status:422});
+    console.error("Interview operation failed", { operation: req.method, category: error instanceof Unavailable ? "unavailable" : "unexpected" });
     return Response.json({error:unavailable},{status:503});
   }
 }

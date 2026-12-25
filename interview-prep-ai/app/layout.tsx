@@ -8,7 +8,7 @@ const display = Space_Grotesk({ variable: "--space-grotesk", subsets: ["latin"] 
 const mono = JetBrains_Mono({ variable: "--jetbrains", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "Kinetix Prep — The interview study workspace",
+  title: "Calibr — The interview study workspace",
   description: "Explore a technical interview workflow from question configuration to written answers and structured feedback.",
 };
 

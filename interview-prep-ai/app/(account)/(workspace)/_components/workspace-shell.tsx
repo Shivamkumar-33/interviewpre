@@ -14,7 +14,7 @@ export default function WorkspaceShell({ name, children }: { name: string; child
       <a className="skip-link" href="#workspace-content">Skip to content</a>
       <motion.aside initial={false} animate={{ width: collapsed ? 72 : 240 }} transition={{ duration: reducedMotion ? 0 : 0.22 }} className="sticky top-0 hidden h-dvh shrink-0 overflow-y-auto overflow-x-hidden border-r border-border bg-sidebar lg:block">
         <div className="flex h-16 items-center border-b border-border px-4">
-          {collapsed ? <a href="/dashboard" aria-label="Kinetix Prep dashboard" className="grid size-9 shrink-0 place-items-center rounded bg-primary font-display font-bold text-on-primary">K</a> : <Brand href="/dashboard" />}
+          {collapsed ? <a href="/dashboard" aria-label="Calibr dashboard" className="grid size-9 shrink-0 place-items-center rounded bg-primary font-display font-bold text-on-primary">C</a> : <Brand href="/dashboard" />}
         </div>
         <AppSidebar collapsed={collapsed} />
       </motion.aside>

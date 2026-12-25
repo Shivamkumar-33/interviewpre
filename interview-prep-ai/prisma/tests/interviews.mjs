@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 test("draft configuration, retries, ownership and lifecycle", async () => {
   const url = new URL(process.env.TEST_DATABASE_URL);
   assert.equal(url.hostname,"127.0.0.1");
+  assert.match(url.pathname, /_test$/);
   process.env.DATABASE_URL = url.href;
   process.env.APP_ORIGIN = "http://localhost:3000";
   registerHooks({resolve(specifier,context,next) {
@@ -206,6 +207,28 @@ test("draft configuration, retries, ownership and lifecycle", async () => {
     assert.deepEqual(snapshot.questions.map(q=>q.answers[0].evaluation.overallScore),[0,100,100,100,100]);
     assert.equal(snapshot.score,80);
     assert.equal(calls,baseline);
+    const adminUrl = new URL(url);
+    adminUrl.username = "interview_bank_admin";
+    process.env.BANK_ADMIN_DATABASE_URL = adminUrl.href;
+    process.env.CLERK_BANK_ADMIN_IDS = "user_fixture_admin";
+    const { POST: bankWrite } = await import("../../app/api/question-bank/route.ts");
+    const bankRequest = (form, origin = process.env.APP_ORIGIN) => bankWrite(new Request(process.env.APP_ORIGIN, {
+      method: "POST", headers: { origin }, body: new URLSearchParams(form),
+    }));
+    const content = "Admin fixture " + randomUUID();
+    const form = {task:"create", mode:"TECHNICAL", topic:"JavaScript", format:"MCQ", difficulty:"EASY",
+      content, options:"A\nB\nC\nD", correctAnswer:"A", referenceAnswer:"A is correct."};
+    assert.equal((await bankRequest(form)).status,403);
+    globalThis.fixtureAccount.clerkId = "user_fixture_admin";
+    assert.equal((await bankRequest(form,"http://example.test")).status,403);
+    assert.match((await bankRequest({...form,correctAnswer:"E"})).headers.get("location"), /result=invalid$/);
+    assert.match((await bankRequest(form)).headers.get("location"), /result=saved$/);
+    const item = await db.questionBankItem.findFirstOrThrow({where:{content}});
+    assert.equal(item.published,false);
+    assert.match((await bankRequest({task:"publish",id:item.id})).headers.get("location"), /result=saved$/);
+    assert.equal((await db.questionBankItem.findUniqueOrThrow({where:{id:item.id}})).published,true);
+    await bankRequest({task:"unpublish",id:item.id});
+    assert.equal((await db.questionBankItem.findUniqueOrThrow({where:{id:item.id}})).published,false);
     await db.questionBankItem.deleteMany({where:{authorId:ids[0]}});
   } finally { await db.user.deleteMany({where:{id:{in:ids}}}); await db.$disconnect(); }
 });

@@ -1,4 +1,5 @@
 import "server-only";
+import { readBody, RequestBodyError } from "@/src/lib/request-body";
 import { prepare, view } from "./ai";
 import { z } from "zod";
 import { createHash } from "node:crypto";
@@ -37,13 +38,19 @@ export async function interviewRequest(req: Request, id?: string) {
     const where = {id,userId};
     const missing = () => error(404,"Session unavailable.");
     if (req.method === "GET") {
-      if (!id) return Response.json(await db.interview.findMany({where,select,orderBy:{createdAt:"desc"},take:50}));
+      if (!id) return Response.json(await db.interview.findMany({where,select,orderBy:{createdAt:"desc"},take:50}),
+        { headers: { "Cache-Control": "private, no-store" } });
       const session = await db.interview.findFirst({where});
       return session ? view(session) : missing();
     }
     if (!process.env.APP_ORIGIN || req.headers.get("origin") !== new URL(process.env.APP_ORIGIN).origin) return error(403,"Invalid request origin.");
     let body: unknown;
-    try { body = await req.json(); } catch { return error(400,"Expected a JSON configuration."); }
+    try {
+      body = JSON.parse(await readBody(req));
+    } catch (cause) {
+      if (cause instanceof RequestBodyError && cause.status === 413) return error(413,cause.message);
+      return error(400,"Expected a JSON configuration.");
+    }
     const parsed = configuration.safeParse(body);
     if (!parsed.success) return error(422,parsed.error.issues.map(issue => issue.path.join(".") + ": " + issue.message).join(" "));
     const data = sessionFields(parsed.data);

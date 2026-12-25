@@ -1,4 +1,4 @@
-# Kinetix Prep
+# Calibr
 
 Run `npm run dev` after development setup, then open http://localhost:3000. The landing page includes a four-step interview demonstration and a persistent Carbon/Chalk theme. Preview answers and scores are examples. Use Sign in to access the private dashboard with account settings, owner-scoped interview metrics, recent sessions and topic activity. Practice modules have protected informational pages until their respective features are implemented.
 
@@ -6,7 +6,7 @@ The workspace uses the Carbon & Acid Lime design system, a collapsible desktop s
 
 ## Database foundation
 
-Interview Prep AI uses PostgreSQL (Supabase) and Prisma ORM 7. Six tables in the
+Calibr uses PostgreSQL (Supabase) and Prisma ORM 7. The core tables in the
 `app_private` schema store users, interviews, questions, answers, evaluations and
 bookmarks. The migration enforces normalized unique emails, question counts,
 score ranges, ordered follow-ups and bookmark ownership. Deleting an interview
@@ -22,6 +22,8 @@ removes its dependent questions, answers, evaluations and bookmarks.
 
    ```sql
    CREATE ROLE interview_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+     NOREPLICATION NOBYPASSRLS;
+   CREATE ROLE interview_bank_admin LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
      NOREPLICATION NOBYPASSRLS;
    ```
 
@@ -146,3 +148,58 @@ interview incomplete and can be retried. The worker reuses successfully saved
 evaluations. Topic labels require five scores across two interviews. Below 60% is
 weak and 80% or higher is strong. Smaller samples display their score and sample
 size. Recommendations use weak topics and recurring persisted practice topics.
+
+
+## Production deployment
+
+Deploy the Next.js App Router application to Vercel using the repository build
+command. Prisma Client generation runs before the build. Serve the app with
+Clerk production keys, an exact HTTPS `APP_ORIGIN`, and the production Clerk
+webhook signing secret. Set `DATABASE_URL` to the TLS-verified transaction
+pooler with the restricted runtime role. Keep `DIRECT_URL` in the migration
+environment. Provision both database roles before replaying migrations. Apply
+reviewed migrations from a trusted release job after taking a database backup
+and rehearsing restore on a separate database.
+
+Set `GROQ_API_KEY`, `AI_FAST_MODEL`, `AI_REASONING_MODEL` and the relevant
+`AI_*` budgets from .env.example. Schedule authenticated GET requests to
+`/api/ai/worker` using `CRON_SECRET`. Confirm the Vercel plan supports the
+60-second worker and 180-second interview route execution settings. Monitor
+worker failures, database connection utilization, and provider rate limits.
+Review sanitized errors in Vercel runtime logs.
+
+For administration, set `CLERK_BANK_ADMIN_IDS` to comma-separated Clerk user
+IDs and `BANK_ADMIN_DATABASE_URL` to a separately pooled, TLS-verified
+connection for `interview_bank_admin`. This role can read, insert, and update
+bank items. The runtime role can read published questions. Authorized admins
+can create drafts and publish or unpublish them in Question Bank. Review
+questions for correctness before publishing.
+
+To populate minimal curated inventory, apply `prisma/seed-curated.sql` with
+psql as the migration owner after migrations. Its stable IDs allow safe replay.
+It provides five questions for a JavaScript, Easy, MCQ interview. Publish
+additional inventory for other configurations.
+
+## Tests and limitations
+
+Run `npm run lint`, `npm run typecheck`, and `npm run build`. Run unit tests
+with `node --test prisma/tests/evaluation.mjs prisma/tests/provider.mjs prisma/tests/dictation.mjs prisma/tests/request-body.mjs prisma/tests/configuration.mjs`.
+Use a disposable PostgreSQL database on 127.0.0.1 with a name ending in
+`_test`. Set `TEST_DATABASE_URL` to its owner URL and
+`TEST_RUNTIME_DATABASE_URL` to its restricted runtime URL before running
+`npm run db:test`. Run the interview and Clerk integration tests using
+`node --test prisma/tests/interviews.mjs prisma/tests/clerk.mjs` against the
+isolated database.
+
+Voice uses browser dictation and depends on browser support and microphone
+permission. Debugging answers are graded from text and are never executed.
+Curated availability depends on published inventory. Bookmarks, study plans,
+mock-interview landing, and resume-interview landing remain placeholders.
+
+## Screenshots
+
+Local production build landing page at desktop and mobile widths.
+
+![Calibr landing page at desktop width](calibr-1440.png)
+
+![Calibr landing page at mobile width](calibr-390.png)

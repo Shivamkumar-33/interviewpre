@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { applicationUser } from "@/src/lib/auth";
 import { analyticsFor, topicLevel } from "@/src/features/interviews/insights";
 import AccessUnavailable from "../_components/access-unavailable";
-import ScoreChart from "./score-chart";
+import ScoreChart from "./lazy-score-chart";
 
 export default async function Page() {
   const account = await applicationUser();
